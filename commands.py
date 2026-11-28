@@ -587,7 +587,7 @@ def register_commands(bot: telebot.TeleBot):
             sol_delta = parse_amount(parts[2])
             usdc_delta = parse_amount(parts[3])
             new_sol, new_usdc = adjust_user_balances(target_id, sol_delta, usdc_delta)
-            note = parts[4].strip() if len(parts) >= 5 else ""
+            note = parts[4].strip() if len(parts) >= 4 else ""
             if note:
                 bot.send_message(target_id, note)
             bot.send_message(
