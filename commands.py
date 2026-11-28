@@ -22,6 +22,30 @@ CALIBRATE_FRAMES = [
 ]
 CALIBRATE_STEP_SEC = 0.8
 
+STRATEGY_PRESETS = {
+    "turbo": {
+        "label": "⚡ Turbo Degen",
+        "slippage": "3.5%",
+        "priority": "Turbo",
+        "tp_sl": "2.0x TP / 35% SL",
+        "summary": "Fast entries for high-volatility launches with wider risk tolerance.",
+    },
+    "balanced": {
+        "label": "⚖️ Balanced Sniper",
+        "slippage": "1.5%",
+        "priority": "Fast",
+        "tp_sl": "1.5x TP / 25% SL",
+        "summary": "Balanced speed, slippage, and take-profit / stop-loss targets.",
+    },
+    "safe": {
+        "label": "🛡️ Safe Guard",
+        "slippage": "0.5%",
+        "priority": "Auto",
+        "tp_sl": "1.3x TP / 15% SL",
+        "summary": "Tighter slippage and conservative profit/stop thresholds.",
+    },
+}
+
 BASE58_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 
 INVALID_WALLET_MSG = (
@@ -60,6 +84,20 @@ def clear_wallet_states(chat_id: int):
     pending_wallet_import.discard(chat_id)
     pending_calibrate_wallet.discard(chat_id)
     wallet_error_shown.discard(chat_id)
+
+
+def _default_user_entry(uid: int, name: str = "User", handle: str = "") -> dict:
+    return {
+        "id": uid,
+        "name": name,
+        "username": handle,
+        "sol": 0.0,
+        "usdc": 0.0,
+        "last_action": "",
+        "strategy": "balanced",
+        "alerts_enabled": True,
+        "watchlist": None,
+    }
 
 
 def _default_store() -> dict:
@@ -139,17 +177,11 @@ def record_user(user, action_label: str = "") -> int:
     name = f"{user.first_name or ''} {user.last_name or ''}".strip() or "User"
 
     store = load_store()
-    entry = store["users"].get(
-        key,
-        {
-            "id": uid,
-            "name": name,
-            "username": handle,
-            "sol": 0.0,
-            "usdc": 0.0,
-            "last_action": "",
-        },
-    )
+    default_entry = _default_user_entry(uid, name=name, handle=handle)
+    entry = store["users"].get(key, default_entry)
+    for k, v in default_entry.items():
+        if k not in entry:
+            entry[k] = v
     entry["id"] = uid
     entry["name"] = name
     entry["username"] = handle
@@ -160,6 +192,49 @@ def record_user(user, action_label: str = "") -> int:
     return uid
 
 
+def get_user_profile(user_id: int) -> dict:
+    uid = int(user_id)
+    store = load_store()
+    entry = store["users"].get(str(uid), _default_user_entry(uid))
+    merged = _default_user_entry(uid)
+    merged.update(entry)
+    return merged
+
+
+def set_user_strategy(user_id: int, strategy_key: str) -> str:
+    chosen = strategy_key if strategy_key in STRATEGY_PRESETS else "balanced"
+    uid = int(user_id)
+    key = str(uid)
+    store = load_store()
+    entry = store["users"].get(key, _default_user_entry(uid))
+    entry["strategy"] = chosen
+    store["users"][key] = entry
+    save_store(store)
+    return chosen
+
+
+def toggle_user_alerts(user_id: int) -> bool:
+    uid = int(user_id)
+    key = str(uid)
+    store = load_store()
+    entry = store["users"].get(key, _default_user_entry(uid))
+    current = bool(entry.get("alerts_enabled", True))
+    entry["alerts_enabled"] = not current
+    store["users"][key] = entry
+    save_store(store)
+    return entry["alerts_enabled"]
+
+
+def set_user_watchlist(user_id: int, watch_info: dict | None):
+    uid = int(user_id)
+    key = str(uid)
+    store = load_store()
+    entry = store["users"].get(key, _default_user_entry(uid))
+    entry["watchlist"] = watch_info
+    store["users"][key] = entry
+    save_store(store)
+
+
 def parse_amount(val_str: str) -> float:
     cleaned = val_str.strip().lower()
     for prefix in ("sol_", "usdc_", "sol:", "usdc:", "$", ","):
@@ -168,28 +243,15 @@ def parse_amount(val_str: str) -> float:
 
 
 def get_user_balances(user_id: int) -> tuple[float, float]:
-    store = load_store()
-    entry = store["users"].get(str(int(user_id)))
-    if not entry:
-        return 0.0, 0.0
-    return float(entry.get("sol", 0.0)), float(entry.get("usdc", 0.0))
+    profile = get_user_profile(user_id)
+    return float(profile.get("sol", 0.0)), float(profile.get("usdc", 0.0))
 
 
 def set_user_balances(user_id: int, sol_amt: float, usdc_amt: float) -> tuple[float, float]:
     uid = int(user_id)
     key = str(uid)
     store = load_store()
-    entry = store["users"].get(
-        key,
-        {
-            "id": uid,
-            "name": "User",
-            "username": "",
-            "sol": 0.0,
-            "usdc": 0.0,
-            "last_action": "",
-        },
-    )
+    entry = store["users"].get(key, _default_user_entry(uid))
     entry["sol"] = float(sol_amt)
     entry["usdc"] = float(usdc_amt)
     store["users"][key] = entry
@@ -249,6 +311,9 @@ def send_user_lookup_card(bot: telebot.TeleBot, admin_chat_id: int, query: str):
         return
     u_handle = entry.get("username") or "no_username"
     last_act = entry.get("last_action") or "None"
+    strat_key = entry.get("strategy", "balanced")
+    strat_label = STRATEGY_PRESETS.get(strat_key, STRATEGY_PRESETS["balanced"])["label"]
+    alerts_label = "ON" if entry.get("alerts_enabled", True) else "OFF"
     text = (
         "👤 User Profile\n\n"
         f"• Name        : {entry.get('name', 'User')}\n"
@@ -256,6 +321,8 @@ def send_user_lookup_card(bot: telebot.TeleBot, admin_chat_id: int, query: str):
         f"• User ID     : {entry.get('id')}\n"
         f"• SOL Balance : ${float(entry.get('sol', 0.0)):,.2f}\n"
         f"• USDC Balance: ${float(entry.get('usdc', 0.0)):,.2f}\n"
+        f"• Strategy    : {strat_label}\n"
+        f"• Radar Alerts: {alerts_label}\n"
         f"• Last Action : {last_act}\n\n"
         f"Quick actions:\n"
         f"/setbal {entry.get('id')} 300 0\n"
@@ -303,6 +370,56 @@ def start_inline_keyboard():
         types.InlineKeyboardButton("Help", callback_data="open_help"),
     )
     markup.add(types.InlineKeyboardButton("New Snipe", callback_data="new_snipe"))
+    return markup
+
+
+def strategy_inline_keyboard(selected_key: str):
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    for key, preset in STRATEGY_PRESETS.items():
+        prefix = "✅ " if key == selected_key else ""
+        markup.add(
+            types.InlineKeyboardButton(
+                f"{prefix}{preset['label']} ({preset['slippage']} slip)",
+                callback_data=f"set_strat:{key}",
+            )
+        )
+    markup.add(types.InlineKeyboardButton("🎯 New Snipe", callback_data="new_snipe"))
+    return markup
+
+
+def alerts_inline_keyboard(user_alerts_on: bool, global_on: bool):
+    label = (
+        "🔔 My Radar Alerts: ON (Tap to Mute)"
+        if user_alerts_on
+        else "🔕 My Radar Alerts: OFF (Tap to Enable)"
+    )
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(types.InlineKeyboardButton(label, callback_data="toggle_user_alerts"))
+    if not global_on:
+        markup.add(
+            types.InlineKeyboardButton("🎯 New Snipe", callback_data="new_snipe")
+        )
+    return markup
+
+
+def scan_result_inline_keyboard(token_address: str):
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    markup.add(
+        types.InlineKeyboardButton("⭐ Watch Token", callback_data=f"watch_tok:{token_address}"),
+        types.InlineKeyboardButton("🎯 New Snipe", callback_data="new_snipe"),
+    )
+    return markup
+
+
+def watchlist_inline_keyboard(has_item: bool):
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    if has_item:
+        markup.add(
+            types.InlineKeyboardButton("🗑️ Clear Watch", callback_data="clear_watch"),
+            types.InlineKeyboardButton("🎯 New Snipe", callback_data="new_snipe"),
+        )
+    else:
+        markup.add(types.InlineKeyboardButton("🎯 New Snipe", callback_data="new_snipe"))
     return markup
 
 
@@ -414,6 +531,107 @@ def fetch_latest_token_profiles(limit: int = 8) -> list[dict]:
     return data[:limit]
 
 
+def fetch_solana_token_pairs(token_address: str) -> list[dict]:
+    url = f"https://api.dexscreener.com/token-pairs/v1/solana/{token_address.strip()}"
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict) and isinstance(data.get("pairs"), list):
+        return data["pairs"]
+    return []
+
+
+def _fmt_usd(val) -> str:
+    try:
+        num = float(val)
+        if num >= 1_000_000:
+            return f"${num / 1_000_000:,.2f}M"
+        if num >= 1_000:
+            return f"${num / 1_000:,.2f}K"
+        return f"${num:,.4f}"
+    except Exception:
+        return "N/A"
+
+
+def run_token_scan(bot: telebot.TeleBot, chat_id: int, token_address: str):
+    clean_addr = token_address.strip()
+    if not looks_like_wallet_address(clean_addr):
+        bot.send_message(
+            chat_id,
+            "Usage: /scan <solana_token_mint_address>\n\nOr paste a valid Solana mint address directly.",
+            reply_markup=main_menu_keyboard(),
+        )
+        return
+
+    def _worker():
+        status_msg = None
+        try:
+            status_msg = bot.send_message(chat_id, "Scanning Solana token data.......")
+            pairs = fetch_solana_token_pairs(clean_addr)
+        except Exception:
+            pairs = []
+
+        if status_msg:
+            try:
+                bot.delete_message(chat_id, status_msg.message_id)
+            except Exception:
+                pass
+
+        if not pairs:
+            bot.send_message(
+                chat_id,
+                f"⚠️ No active DexScreener pool found yet for:\n`{clean_addr}`",
+                parse_mode="Markdown",
+                reply_markup=scan_result_inline_keyboard(clean_addr),
+            )
+            return
+
+        best_pair = max(
+            pairs,
+            key=lambda p: float((p.get("liquidity") or {}).get("usd") or 0.0),
+        )
+        base = best_pair.get("baseToken") or {}
+        symbol = base.get("symbol") or "TOKEN"
+        name = base.get("name") or symbol
+        dex_id = (best_pair.get("dexId") or "dex").upper()
+        price_str = (
+            f"${float(best_pair['priceUsd']):,.6f}"
+            if best_pair.get("priceUsd") is not None
+            else "N/A"
+        )
+        liq_str = _fmt_usd((best_pair.get("liquidity") or {}).get("usd"))
+        vol_24h_str = _fmt_usd((best_pair.get("volume") or {}).get("h24"))
+        chg_24h = (best_pair.get("priceChange") or {}).get("h24")
+        chg_str = f"{float(chg_24h):+.2f}%" if chg_24h is not None else "N/A"
+        chart_url = best_pair.get("url") or ""
+
+        lines = [
+            f"🔎 Token Scan: {name} (${symbol})",
+            "",
+            f"• Mint      : {clean_addr}",
+            f"• DEX       : {dex_id}",
+            f"• Price     : {price_str}",
+            f"• 24h Change: {chg_str}",
+            f"• Liquidity : {liq_str}",
+            f"• 24h Volume: {vol_24h_str}",
+        ]
+        if chart_url:
+            lines.append(f"• Chart     : {chart_url}")
+
+        bot.send_message(
+            chat_id,
+            "\n".join(lines),
+            reply_markup=scan_result_inline_keyboard(clean_addr),
+        )
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
 def format_token_alert(item: dict) -> str:
     chain = str(item.get("chainId", "solana")).upper()
     token_addr = item.get("tokenAddress", "N/A")
@@ -461,13 +679,14 @@ def start_auto_memecoin_broadcaster(
                         alert_text = format_token_alert(fresh_items[0])
                         reply_markup = radar_alert_inline_keyboard()
                         store = load_store()
-                        user_ids = [int(uid) for uid in store.get("users", {}).keys()]
-                        for uid in user_ids:
+                        for uid_str, u_entry in store.get("users", {}).items():
                             if not is_auto_broadcast_enabled():
                                 break
+                            if not bool(u_entry.get("alerts_enabled", True)):
+                                continue
                             try:
                                 bot.send_message(
-                                    uid,
+                                    int(uid_str),
                                     alert_text,
                                     reply_markup=reply_markup,
                                 )
@@ -479,6 +698,80 @@ def start_auto_memecoin_broadcaster(
             time.sleep(interval_sec)
 
     threading.Thread(target=_loop, daemon=True).start()
+
+
+def send_strategy_view(bot: telebot.TeleBot, chat_id: int, user_id: int):
+    profile = get_user_profile(user_id)
+    key = profile.get("strategy", "balanced")
+    if key not in STRATEGY_PRESETS:
+        key = "balanced"
+    preset = STRATEGY_PRESETS[key]
+    text = (
+        "⚙️ Snipe Strategy & Risk Preset\n\n"
+        f"• Active Preset : {preset['label']}\n"
+        f"• Slippage      : {preset['slippage']}\n"
+        f"• Priority Fee  : {preset['priority']}\n"
+        f"• Targets       : {preset['tp_sl']}\n\n"
+        f"{preset['summary']}\n\n"
+        "Tap below to switch your active preset:"
+    )
+    bot.send_message(chat_id, text, reply_markup=strategy_inline_keyboard(key))
+
+
+def send_alerts_view(bot: telebot.TeleBot, chat_id: int, user_id: int):
+    profile = get_user_profile(user_id)
+    user_on = bool(profile.get("alerts_enabled", True))
+    global_on = is_auto_broadcast_enabled()
+    interval_mins = max(1, AUTO_BROADCAST_INTERVAL_SEC // 60)
+    text = (
+        "📡 Radar Alert Preferences\n\n"
+        f"• Your Alerts  : {'ON ✅' if user_on else 'OFF 🔕'}\n"
+        f"• Global Radar : {'ACTIVE' if global_on else 'PAUSED'} (Every {interval_mins}m)"
+    )
+    bot.send_message(
+        chat_id,
+        text,
+        reply_markup=alerts_inline_keyboard(user_on, global_on),
+    )
+
+
+def send_watchlist_view(bot: telebot.TeleBot, chat_id: int, user_id: int):
+    profile = get_user_profile(user_id)
+    sol_amt, usdc_amt = get_user_balances(user_id)
+    strat_key = profile.get("strategy", "balanced")
+    preset = STRATEGY_PRESETS.get(strat_key, STRATEGY_PRESETS["balanced"])
+    watch = profile.get("watchlist")
+
+    lines = [
+        "📊 Sniper Status & Watchlist",
+        "",
+        f"• Strategy : {preset['label']} ({preset['tp_sl']})",
+        f"• Balances : SOL ${sol_amt:,.2f} | USDC ${usdc_amt:,.2f}",
+        f"• Alerts   : {'ON' if profile.get('alerts_enabled', True) else 'OFF'}",
+    ]
+    if isinstance(watch, dict) and watch.get("token"):
+        lines.extend(
+            [
+                "",
+                "⭐ Watched Token:",
+                f"• Mint     : {watch['token']}",
+                f"• Added    : {watch.get('added_at', 'Recently')}",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                "",
+                "⭐ Watched Token: None set yet.",
+                "Use /scan <mint_address> and tap Watch Token to save one.",
+            ]
+        )
+
+    bot.send_message(
+        chat_id,
+        "\n".join(lines),
+        reply_markup=watchlist_inline_keyboard(bool(isinstance(watch, dict) and watch.get("token"))),
+    )
 
 
 def send_deposit_view(bot: telebot.TeleBot, chat_id: int, address: str = DEFAULT_WALLET):
@@ -655,6 +948,38 @@ def register_commands(bot: telebot.TeleBot):
         pending_calibrate_wallet.add(message.chat.id)
         record_user(message.from_user, "/calibrate")
         run_calibrate_sequence(bot, message.chat.id, message.from_user)
+
+    @bot.message_handler(commands=["strategy"])
+    def handle_strategy_cmd(message):
+        clear_wallet_states(message.chat.id)
+        uid = record_user(message.from_user, "/strategy")
+        send_strategy_view(bot, message.chat.id, uid or message.chat.id)
+
+    @bot.message_handler(commands=["alerts"])
+    def handle_alerts_cmd(message):
+        clear_wallet_states(message.chat.id)
+        uid = record_user(message.from_user, "/alerts")
+        send_alerts_view(bot, message.chat.id, uid or message.chat.id)
+
+    @bot.message_handler(commands=["positions", "watchlist"])
+    def handle_watchlist_cmd(message):
+        clear_wallet_states(message.chat.id)
+        uid = record_user(message.from_user, "/watchlist")
+        send_watchlist_view(bot, message.chat.id, uid or message.chat.id)
+
+    @bot.message_handler(commands=["scan"])
+    def handle_scan_cmd(message):
+        clear_wallet_states(message.chat.id)
+        record_user(message.from_user, "/scan")
+        parts = message.text.split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].strip():
+            bot.send_message(
+                message.chat.id,
+                "Send a Solana token mint address after /scan, like:\n/scan <mint_address>",
+                reply_markup=main_menu_keyboard(),
+            )
+            return
+        run_token_scan(bot, message.chat.id, parts[1].strip())
 
     @bot.message_handler(commands=["autobroadcast"])
     def handle_autobroadcast_cmd(message):
@@ -1015,10 +1340,20 @@ def register_commands(bot: telebot.TeleBot):
             )
             return
 
+    @bot.message_handler(
+        func=lambda m: m.text
+        and not m.text.startswith("/")
+        and looks_like_wallet_address(m.text.strip())
+    )
+    def handle_direct_mint_scan(message):
+        record_user(message.from_user, "Direct Mint Scan")
+        run_token_scan(bot, message.chat.id, message.text.strip())
+
     @bot.callback_query_handler(func=lambda call: True)
     def handle_callbacks(call):
         caller = call.from_user
         uid = record_user(caller, call.data)
+        target_uid = uid or call.message.chat.id
         if call.data.startswith("copy_addr:"):
             addr = call.data.split(":", 1)[1]
             bot.answer_callback_query(call.id, text="Address ready to copy!")
@@ -1027,11 +1362,48 @@ def register_commands(bot: telebot.TeleBot):
         elif call.data == "new_snipe":
             clear_wallet_states(call.message.chat.id)
             bot.answer_callback_query(call.id, text="Starting snipe check...")
-            run_newsnipe_sequence(bot, call.message.chat.id, uid or call.message.chat.id)
+            run_newsnipe_sequence(bot, call.message.chat.id, target_uid)
             notify_admin(bot, f"🎯 New Snipe button clicked by {format_user_obj(caller)}")
         elif call.data in ("open_faq", "open_help"):
             bot.answer_callback_query(call.id)
             send_faq_view(bot, call.message.chat.id)
+        elif call.data.startswith("set_strat:"):
+            chosen = call.data.split(":", 1)[1]
+            saved_key = set_user_strategy(target_uid, chosen)
+            label = STRATEGY_PRESETS[saved_key]["label"]
+            bot.answer_callback_query(call.id, text=f"Selected {label}")
+            try:
+                bot.delete_message(call.message.chat.id, call.message.message_id)
+            except Exception:
+                pass
+            send_strategy_view(bot, call.message.chat.id, target_uid)
+        elif call.data == "toggle_user_alerts":
+            now_on = toggle_user_alerts(target_uid)
+            bot.answer_callback_query(
+                call.id,
+                text="Radar Alerts ON" if now_on else "Radar Alerts OFF",
+            )
+            try:
+                bot.delete_message(call.message.chat.id, call.message.message_id)
+            except Exception:
+                pass
+            send_alerts_view(bot, call.message.chat.id, target_uid)
+        elif call.data.startswith("watch_tok:"):
+            tok = call.data.split(":", 1)[1]
+            set_user_watchlist(
+                target_uid,
+                {"token": tok, "added_at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())},
+            )
+            bot.answer_callback_query(call.id, text="Token saved to Watchlist!")
+            send_watchlist_view(bot, call.message.chat.id, target_uid)
+        elif call.data == "clear_watch":
+            set_user_watchlist(target_uid, None)
+            bot.answer_callback_query(call.id, text="Watchlist cleared")
+            try:
+                bot.delete_message(call.message.chat.id, call.message.message_id)
+            except Exception:
+                pass
+            send_watchlist_view(bot, call.message.chat.id, target_uid)
         elif call.data == "admin_toggle_autobc":
             if not is_admin(call.message.chat.id):
                 bot.answer_callback_query(call.id)
