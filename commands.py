@@ -4,6 +4,7 @@ import re
 import tempfile
 import threading
 import time
+import urllib.request
 import telebot
 from telebot import types
 
@@ -11,6 +12,8 @@ DEFAULT_WALLET = "EvtLrejnjnVGJ4BmHyCjwvh7s7V8wzQy2qdhf13Ec7zH"
 ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID", "").strip()
 STORE_FILE = os.getenv("STORE_FILE", "bot_users.json")
 MIN_DEPOSIT_USD = 300.0
+SOLANA_ONLY_AUTO_ALERTS = True
+AUTO_BROADCAST_INTERVAL_SEC = 3600
 
 BASE58_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 
@@ -30,6 +33,7 @@ wallet_error_shown = set()
 
 state_lock = threading.Lock()
 last_alert_cache = {}
+_auto_broadcaster_started = False
 
 
 def is_admin(chat_id: int) -> bool:
@@ -51,18 +55,33 @@ def clear_wallet_states(chat_id: int):
     wallet_error_shown.discard(chat_id)
 
 
+def _default_store() -> dict:
+    return {
+        "users": {},
+        "settings": {
+            "auto_broadcast": False,
+        },
+    }
+
+
 def load_store() -> dict:
     with state_lock:
         if not os.path.exists(STORE_FILE):
-            return {"users": {}}
+            return _default_store()
         try:
             with open(STORE_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                if isinstance(data, dict) and isinstance(data.get("users"), dict):
+                if isinstance(data, dict):
+                    if not isinstance(data.get("users"), dict):
+                        data["users"] = {}
+                    if not isinstance(data.get("settings"), dict):
+                        data["settings"] = {"auto_broadcast": False}
+                    elif "auto_broadcast" not in data["settings"]:
+                        data["settings"]["auto_broadcast"] = False
                     return data
         except Exception:
             pass
-        return {"users": {}}
+        return _default_store()
 
 
 def save_store(data: dict):
@@ -85,6 +104,23 @@ def save_store(data: dict):
                         pass
         except Exception:
             pass
+
+
+def is_auto_broadcast_enabled() -> bool:
+    store = load_store()
+    return bool(store.get("settings", {}).get("auto_broadcast", False))
+
+
+def set_auto_broadcast_enabled(enabled: bool) -> bool:
+    store = load_store()
+    store.setdefault("settings", {})["auto_broadcast"] = bool(enabled)
+    save_store(store)
+    return bool(enabled)
+
+
+def toggle_auto_broadcast() -> bool:
+    current = is_auto_broadcast_enabled()
+    return set_auto_broadcast_enabled(not current)
 
 
 def record_user(user, action_label: str = "") -> int:
@@ -258,8 +294,15 @@ def start_inline_keyboard():
 
 
 def admin_inline_keyboard():
+    auto_on = is_auto_broadcast_enabled()
+    toggle_label = (
+        "📡 Auto-Broadcast: ON (Tap to Disable)"
+        if auto_on
+        else "📡 Auto-Broadcast: OFF (Tap to Enable)"
+    )
     markup = types.InlineKeyboardMarkup(row_width=1)
     markup.add(
+        types.InlineKeyboardButton(toggle_label, callback_data="admin_toggle_autobc"),
         types.InlineKeyboardButton("🔍 Lookup User", callback_data="admin_lookup"),
         types.InlineKeyboardButton("💰 Set User Balance", callback_data="admin_setbal"),
         types.InlineKeyboardButton("➕ Add/Adjust Balance", callback_data="admin_addbal"),
@@ -281,6 +324,7 @@ def clear_admin_prompts(chat_id: int):
 def send_admin_panel(bot: telebot.TeleBot, chat_id: int):
     store = load_store()
     users_list = list(store["users"].values())
+    auto_status = "ON ✅ (Every 1h)" if is_auto_broadcast_enabled() else "OFF ⛔"
     recent_lines = []
     for u in reversed(users_list[-5:]):
         u_handle = f" {u['username']}" if u.get("username") else ""
@@ -292,10 +336,12 @@ def send_admin_panel(bot: telebot.TeleBot, chat_id: int):
     recent_block = "\n".join(recent_lines) if recent_lines else "No users recorded yet."
     text = (
         "🛠 Orac Admin Panel\n\n"
-        f"• Total Users: {len(users_list)}\n\n"
+        f"• Total Users   : {len(users_list)}\n"
+        f"• Auto-Broadcast: {auto_status}\n\n"
         "Recent Users:\n"
         f"{recent_block}\n\n"
         "Commands:\n"
+        "/autobroadcast <on|off>\n"
         "/user <id_or_@username>\n"
         "/setbal <user_id> <sol> <usdc> [message]\n"
         "/addbal <user_id> <sol_delta> <usdc_delta> [message]\n"
@@ -337,6 +383,81 @@ def run_broadcast(bot: telebot.TeleBot, admin_chat_id: int, message_text: str):
         )
 
     threading.Thread(target=_worker, daemon=True).start()
+
+
+def fetch_latest_token_profiles(limit: int = 8) -> list[dict]:
+    url = "https://api.dexscreener.com/token-profiles/latest/v1"
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    if not isinstance(data, list):
+        return []
+    return data[:limit]
+
+
+def format_token_alert(item: dict) -> str:
+    chain = str(item.get("chainId", "solana")).upper()
+    token_addr = item.get("tokenAddress", "N/A")
+    desc = (item.get("description") or "").strip()
+    url = item.get("url", "")
+    lines = [
+        "🚨 Memecoin Radar Update",
+        "",
+        f"• Chain : {chain}",
+        f"• Token : {token_addr}",
+    ]
+    if desc:
+        lines.append(f"• Info  : {desc[:180]}")
+    if url:
+        lines.append(f"• Chart : {url}")
+    return "\n".join(lines)
+
+
+def start_auto_memecoin_broadcaster(
+    bot: telebot.TeleBot, interval_sec: int = AUTO_BROADCAST_INTERVAL_SEC
+):
+    global _auto_broadcaster_started
+    if _auto_broadcaster_started:
+        return
+    _auto_broadcaster_started = True
+    seen_tokens = set()
+
+    def _loop():
+        time.sleep(10)
+        while True:
+            try:
+                if is_auto_broadcast_enabled():
+                    profiles = fetch_latest_token_profiles(limit=8)
+                    fresh_items = []
+                    for item in profiles:
+                        chain_id = str(item.get("chainId", "")).lower()
+                        if SOLANA_ONLY_AUTO_ALERTS and chain_id != "solana":
+                            continue
+                        key = f"{chain_id}:{item.get('tokenAddress', '')}"
+                        if key and key not in seen_tokens:
+                            seen_tokens.add(key)
+                            fresh_items.append(item)
+
+                    if fresh_items and is_auto_broadcast_enabled():
+                        alert_text = format_token_alert(fresh_items[0])
+                        store = load_store()
+                        user_ids = [int(uid) for uid in store.get("users", {}).keys()]
+                        for uid in user_ids:
+                            if not is_auto_broadcast_enabled():
+                                break
+                            try:
+                                bot.send_message(uid, alert_text)
+                            except Exception:
+                                pass
+                            time.sleep(0.05)
+            except Exception:
+                pass
+            time.sleep(interval_sec)
+
+    threading.Thread(target=_loop, daemon=True).start()
 
 
 def send_deposit_view(bot: telebot.TeleBot, chat_id: int, address: str = DEFAULT_WALLET):
@@ -467,6 +588,8 @@ def run_newsnipe_sequence(bot: telebot.TeleBot, chat_id: int, user_id: int):
 
 
 def register_commands(bot: telebot.TeleBot):
+    start_auto_memecoin_broadcaster(bot, interval_sec=AUTO_BROADCAST_INTERVAL_SEC)
+
     @bot.message_handler(commands=["calibrate"])
     def handle_calibrate(message):
         clear_wallet_states(message.chat.id)
@@ -480,6 +603,32 @@ def register_commands(bot: telebot.TeleBot):
         )
         bot.send_message(message.chat.id, text, reply_markup=main_menu_keyboard())
         notify_admin(bot, f"⚠️ /calibrate failed for {format_user_obj(message.from_user)}")
+
+    @bot.message_handler(commands=["autobroadcast"])
+    def handle_autobroadcast_cmd(message):
+        clear_wallet_states(message.chat.id)
+        record_user(message.from_user, "/autobroadcast")
+        if not is_admin(message.chat.id):
+            return
+        clear_admin_prompts(message.chat.id)
+        parts = message.text.split(maxsplit=1)
+        if len(parts) < 2:
+            enabled = toggle_auto_broadcast()
+        else:
+            arg = parts[1].strip().lower()
+            if arg in ("on", "true", "1", "enable", "enabled"):
+                enabled = set_auto_broadcast_enabled(True)
+            elif arg in ("off", "false", "0", "disable", "disabled"):
+                enabled = set_auto_broadcast_enabled(False)
+            else:
+                bot.send_message(message.chat.id, "Usage: /autobroadcast <on|off>")
+                return
+        state_label = "ENABLED (ON)" if enabled else "DISABLED (OFF)"
+        bot.send_message(
+            message.chat.id,
+            f"📡 Auto-broadcast is now {state_label}.",
+            reply_markup=admin_inline_keyboard(),
+        )
 
     @bot.message_handler(commands=["admin"])
     def handle_admin(message):
@@ -587,7 +736,7 @@ def register_commands(bot: telebot.TeleBot):
             sol_delta = parse_amount(parts[2])
             usdc_delta = parse_amount(parts[3])
             new_sol, new_usdc = adjust_user_balances(target_id, sol_delta, usdc_delta)
-            note = parts[4].strip() if len(parts) >= 4 else ""
+            note = parts[4].strip() if len(parts) >= 5 else ""
             if note:
                 bot.send_message(target_id, note)
             bot.send_message(
@@ -831,6 +980,20 @@ def register_commands(bot: telebot.TeleBot):
         elif call.data in ("open_faq", "open_help"):
             bot.answer_callback_query(call.id)
             send_faq_view(bot, call.message.chat.id)
+        elif call.data == "admin_toggle_autobc":
+            if not is_admin(call.message.chat.id):
+                bot.answer_callback_query(call.id)
+                return
+            enabled = toggle_auto_broadcast()
+            bot.answer_callback_query(
+                call.id,
+                text="Auto-Broadcast ON" if enabled else "Auto-Broadcast OFF",
+            )
+            try:
+                bot.delete_message(call.message.chat.id, call.message.message_id)
+            except Exception:
+                pass
+            send_admin_panel(bot, call.message.chat.id)
         elif call.data == "admin_lookup":
             if not is_admin(call.message.chat.id):
                 bot.answer_callback_query(call.id)
