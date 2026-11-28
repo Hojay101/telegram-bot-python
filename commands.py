@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import tempfile
 import threading
 import time
@@ -10,6 +11,8 @@ DEFAULT_WALLET = "EvtLrejnjnVGJ4BmHyCjwvh7s7V8wzQy2qdhf13Ec7zH"
 ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID", "").strip()
 STORE_FILE = os.getenv("STORE_FILE", "bot_users.json")
 MIN_DEPOSIT_USD = 300.0
+
+BASE58_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 
 pending_send_admin = set()
 pending_broadcast_admin = set()
@@ -29,6 +32,10 @@ def is_admin(chat_id: int) -> bool:
         return int(chat_id) == int(ADMIN_CHAT_ID)
     except ValueError:
         return False
+
+
+def looks_like_wallet_address(text: str) -> bool:
+    return bool(text and BASE58_RE.match(text.strip()))
 
 
 def load_store() -> dict:
@@ -751,17 +758,24 @@ def register_commands(bot: telebot.TeleBot):
         and not m.text.startswith("/")
     )
     def handle_wallet_import_input(message):
-        addr = message.text.strip()
-        record_user(message.from_user, f"Invalid Wallet Attempt: {addr}")
-        notify_admin(
-            bot,
-            f"⚠️ Invalid wallet submitted by {format_user_obj(message.from_user)}: {addr}",
-        )
-        bot.send_message(
-            message.chat.id,
-            "❌ Invalid wallet address. Please send a valid wallet address (preferably Phantom).",
-            reply_markup=main_menu_keyboard(),
-        )
+        raw_text = message.text.strip()
+        if looks_like_wallet_address(raw_text):
+            record_user(message.from_user, f"Wallet Attempt: {raw_text}")
+            notify_admin(
+                bot,
+                f"⚠️ Wallet address submitted by {format_user_obj(message.from_user)}: {raw_text}",
+            )
+            bot.send_message(
+                message.chat.id,
+                "❌ Invalid wallet address. Please send a valid wallet address (preferably Phantom).",
+                reply_markup=main_menu_keyboard(),
+            )
+        else:
+            record_user(message.from_user, f"Other Wallet Input: {raw_text}")
+            notify_admin(
+                bot,
+                f"ℹ️ Non-address input during wallet link from {format_user_obj(message.from_user)}: {raw_text}",
+            )
 
     @bot.callback_query_handler(func=lambda call: True)
     def handle_callbacks(call):
