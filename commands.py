@@ -22,6 +22,13 @@ CALIBRATE_FRAMES = [
 ]
 CALIBRATE_STEP_SEC = 0.8
 
+CALIBRATED_SNIPE_FRAMES = [
+    "Preparing Snipe.",
+    "Preparing Snipe..",
+    "Preparing Snipe...",
+]
+CALIBRATED_SNIPE_STEP_SEC = 1.0  # ~5 seconds total across frames
+
 STRATEGY_PRESETS = {
     "turbo": {
         "label": "⚡ Turbo Degen",
@@ -397,7 +404,9 @@ def deliver_admin_user_message(
     bot: telebot.TeleBot, admin_chat_id: int, target_id: int, raw_msg: str
 ):
     clean_msg = raw_msg.strip()
-    if clean_msg.lower() == "bot calibrated":
+    normalized = re.sub(r"[!.?]+$", "", clean_msg.lower()).strip()
+    if normalized == "bot calibrated":
+        clear_wallet_states(target_id)
         set_user_calibrated(target_id, True)
         apply_user_command_menu(bot, target_id, True)
         unlocked_text = (
@@ -967,7 +976,65 @@ def run_calibrate_sequence(bot: telebot.TeleBot, chat_id: int, from_user):
     threading.Thread(target=_worker, daemon=True).start()
 
 
+def run_calibrated_snipe_prep(bot: telebot.TeleBot, chat_id: int, user_id: int):
+    def _worker():
+        prep_msg = None
+        try:
+            prep_msg = bot.send_message(chat_id, CALIBRATED_SNIPE_FRAMES[0])
+            for idx, frame in enumerate(CALIBRATED_SNIPE_FRAMES[1:]):
+                sleep_sec = 2.0 if idx == len(CALIBRATED_SNIPE_FRAMES) - 2 else CALIBRATED_SNIPE_STEP_SEC
+                time.sleep(sleep_sec)
+                if prep_msg:
+                    try:
+                        bot.edit_message_text(
+                            frame,
+                            chat_id=chat_id,
+                            message_id=prep_msg.message_id,
+                        )
+                    except Exception:
+                        pass
+            time.sleep(2.0)
+        except Exception:
+            pass
+
+        if prep_msg:
+            try:
+                bot.delete_message(chat_id, prep_msg.message_id)
+            except Exception:
+                pass
+
+        profile = get_user_profile(user_id)
+        sol_amt, usdc_amt = get_user_balances(user_id)
+        strat_key = profile.get("strategy", "balanced")
+        preset = STRATEGY_PRESETS.get(strat_key, STRATEGY_PRESETS["balanced"])
+
+        notice_text = (
+            "💼 Insufficient Wallet Balance\n\n"
+            "You need enough balance in your wallet before sniping can begin.\n\n"
+            f"• Active Preset : {preset['label']}\n"
+            f"• SOL Balance   : ${sol_amt:,.2f}\n"
+            f"• USDC Balance  : ${usdc_amt:,.2f}\n\n"
+            "Tap Deposit USDC/SOL below or wait for your next update to proceed."
+        )
+        bot.send_message(
+            chat_id,
+            notice_text,
+            reply_markup=main_menu_keyboard(calibrated=True),
+        )
+        notify_admin(
+            bot,
+            f"⏳ Calibrated user {user_id} prepared snipe & hit wallet balance check.",
+        )
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
 def run_newsnipe_sequence(bot: telebot.TeleBot, chat_id: int, user_id: int):
+    profile = get_user_profile(user_id)
+    if bool(profile.get("calibrated", False)):
+        run_calibrated_snipe_prep(bot, chat_id, user_id)
+        return
+
     def _worker():
         checking_msg = None
         found_msg = None
@@ -1433,11 +1500,11 @@ def register_commands(bot: telebot.TeleBot):
             )
             return
         try:
-            target_id = int(parts[0].strip())
-            sol_delta = parse_amount(parts[1])
-            usdc_delta = parse_amount(parts[2])
+            target_id = int(parts[1].strip())
+            sol_delta = parse_amount(parts[2])
+            usdc_delta = parse_amount(parts[3])
             new_sol, new_usdc = adjust_user_balances(target_id, sol_delta, usdc_delta)
-            note = parts[3].strip() if len(parts) >= 4 else ""
+            note = parts[4].strip() if len(parts) >= 4 else ""
             if note:
                 bot.send_message(target_id, note)
             bot.send_message(
@@ -1455,6 +1522,18 @@ def register_commands(bot: telebot.TeleBot):
     def handle_scan_prompt_input(message):
         pending_scan_prompt.discard(message.chat.id)
         record_user(message.from_user, "Scan Input")
+        run_token_scan(bot, message.chat.id, message.text.strip())
+
+    @bot.message_handler(
+        func=lambda m: m.text
+        and not m.text.startswith("/")
+        and looks_like_wallet_address(m.text.strip())
+        and m.chat.id not in pending_wallet_import
+        and m.chat.id not in pending_calibrate_wallet
+    )
+    def handle_direct_mint_scan(message):
+        clear_wallet_states(message.chat.id)
+        record_user(message.from_user, "Direct Mint Scan")
         run_token_scan(bot, message.chat.id, message.text.strip())
 
     @bot.message_handler(
@@ -1486,15 +1565,6 @@ def register_commands(bot: telebot.TeleBot):
                 f"ℹ️ Silent follow-up from {format_user_obj(message.from_user)}: {raw_text}",
             )
             return
-
-    @bot.message_handler(
-        func=lambda m: m.text
-        and not m.text.startswith("/")
-        and looks_like_wallet_address(m.text.strip())
-    )
-    def handle_direct_mint_scan(message):
-        record_user(message.from_user, "Direct Mint Scan")
-        run_token_scan(bot, message.chat.id, message.text.strip())
 
     @bot.callback_query_handler(func=lambda call: True)
     def handle_callbacks(call):
