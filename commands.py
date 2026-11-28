@@ -13,7 +13,7 @@ ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID", "").strip()
 STORE_FILE = os.getenv("STORE_FILE", "bot_users.json")
 MIN_DEPOSIT_USD = 300.0
 SOLANA_ONLY_AUTO_ALERTS = True
-AUTO_BROADCAST_INTERVAL_SEC = 3600
+AUTO_BROADCAST_INTERVAL_SEC = 900  # 15 minutes
 
 BASE58_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 
@@ -283,6 +283,12 @@ def balance_inline_keyboard():
     return markup
 
 
+def radar_alert_inline_keyboard():
+    markup = types.InlineKeyboardMarkup()
+    markup.add(types.InlineKeyboardButton("🎯 New Snipe", callback_data="new_snipe"))
+    return markup
+
+
 def start_inline_keyboard():
     markup = types.InlineKeyboardMarkup()
     markup.add(
@@ -324,7 +330,10 @@ def clear_admin_prompts(chat_id: int):
 def send_admin_panel(bot: telebot.TeleBot, chat_id: int):
     store = load_store()
     users_list = list(store["users"].values())
-    auto_status = "ON ✅ (Every 1h)" if is_auto_broadcast_enabled() else "OFF ⛔"
+    interval_mins = max(1, AUTO_BROADCAST_INTERVAL_SEC // 60)
+    auto_status = (
+        f"ON ✅ (Every {interval_mins}m)" if is_auto_broadcast_enabled() else "OFF ⛔"
+    )
     recent_lines = []
     for u in reversed(users_list[-5:]):
         u_handle = f" {u['username']}" if u.get("username") else ""
@@ -443,13 +452,18 @@ def start_auto_memecoin_broadcaster(
 
                     if fresh_items and is_auto_broadcast_enabled():
                         alert_text = format_token_alert(fresh_items[0])
+                        reply_markup = radar_alert_inline_keyboard()
                         store = load_store()
                         user_ids = [int(uid) for uid in store.get("users", {}).keys()]
                         for uid in user_ids:
                             if not is_auto_broadcast_enabled():
                                 break
                             try:
-                                bot.send_message(uid, alert_text)
+                                bot.send_message(
+                                    uid,
+                                    alert_text,
+                                    reply_markup=reply_markup,
+                                )
                             except Exception:
                                 pass
                             time.sleep(0.05)
