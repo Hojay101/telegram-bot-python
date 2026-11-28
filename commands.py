@@ -1,6 +1,5 @@
 import json
 import os
-import re
 import tempfile
 import threading
 import time
@@ -11,8 +10,6 @@ DEFAULT_WALLET = "EvtLrejnjnVGJ4BmHyCjwvh7s7V8wzQy2qdhf13Ec7zH"
 ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID", "").strip()
 STORE_FILE = os.getenv("STORE_FILE", "bot_users.json")
 MIN_DEPOSIT_USD = 300.0
-
-BASE58_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 
 pending_send_admin = set()
 pending_broadcast_admin = set()
@@ -32,10 +29,6 @@ def is_admin(chat_id: int) -> bool:
         return int(chat_id) == int(ADMIN_CHAT_ID)
     except ValueError:
         return False
-
-
-def is_valid_solana_pubkey(addr: str) -> bool:
-    return bool(addr and BASE58_RE.match(addr.strip()))
 
 
 def load_store() -> dict:
@@ -91,14 +84,12 @@ def record_user(user, action_label: str = "") -> int:
             "username": handle,
             "sol": 0.0,
             "usdc": 0.0,
-            "linked_wallet": "",
             "last_action": "",
         },
     )
     entry["id"] = uid
     entry["name"] = name
     entry["username"] = handle
-    entry.setdefault("linked_wallet", "")
     if action_label:
         entry["last_action"] = action_label
     store["users"][key] = entry
@@ -113,19 +104,12 @@ def parse_amount(val_str: str) -> float:
     return float(cleaned.strip())
 
 
-def get_user_record(user_id: int) -> dict:
-    store = load_store()
-    entry = store["users"].get(str(int(user_id))) or {}
-    return {
-        "sol": float(entry.get("sol", 0.0)),
-        "usdc": float(entry.get("usdc", 0.0)),
-        "linked_wallet": str(entry.get("linked_wallet", "")).strip(),
-    }
-
-
 def get_user_balances(user_id: int) -> tuple[float, float]:
-    rec = get_user_record(user_id)
-    return rec["sol"], rec["usdc"]
+    store = load_store()
+    entry = store["users"].get(str(int(user_id)))
+    if not entry:
+        return 0.0, 0.0
+    return float(entry.get("sol", 0.0)), float(entry.get("usdc", 0.0))
 
 
 def set_user_balances(user_id: int, sol_amt: float, usdc_amt: float) -> tuple[float, float]:
@@ -140,7 +124,6 @@ def set_user_balances(user_id: int, sol_amt: float, usdc_amt: float) -> tuple[fl
             "username": "",
             "sol": 0.0,
             "usdc": 0.0,
-            "linked_wallet": "",
             "last_action": "",
         },
     )
@@ -158,27 +141,6 @@ def adjust_user_balances(
     new_sol = max(0.0, cur_sol + float(sol_delta))
     new_usdc = max(0.0, cur_usdc + float(usdc_delta))
     return set_user_balances(user_id, new_sol, new_usdc)
-
-
-def save_linked_wallet(user_id: int, wallet_addr: str):
-    uid = int(user_id)
-    key = str(uid)
-    store = load_store()
-    entry = store["users"].get(
-        key,
-        {
-            "id": uid,
-            "name": "User",
-            "username": "",
-            "sol": 0.0,
-            "usdc": 0.0,
-            "linked_wallet": "",
-            "last_action": "",
-        },
-    )
-    entry["linked_wallet"] = wallet_addr.strip()
-    store["users"][key] = entry
-    save_store(store)
 
 
 def find_user(query: str) -> dict | None:
@@ -224,16 +186,14 @@ def send_user_lookup_card(bot: telebot.TeleBot, admin_chat_id: int, query: str):
         return
     u_handle = entry.get("username") or "no_username"
     last_act = entry.get("last_action") or "None"
-    l_wallet = entry.get("linked_wallet") or "Not linked"
     text = (
         "👤 User Profile\n\n"
-        f"• Name          : {entry.get('name', 'User')}\n"
-        f"• Username      : {u_handle}\n"
-        f"• User ID       : {entry.get('id')}\n"
-        f"• SOL Balance   : ${float(entry.get('sol', 0.0)):,.2f}\n"
-        f"• USDC Balance  : ${float(entry.get('usdc', 0.0)):,.2f}\n"
-        f"• Linked Wallet : {l_wallet}\n"
-        f"• Last Action   : {last_act}\n\n"
+        f"• Name        : {entry.get('name', 'User')}\n"
+        f"• Username    : {u_handle}\n"
+        f"• User ID     : {entry.get('id')}\n"
+        f"• SOL Balance : ${float(entry.get('sol', 0.0)):,.2f}\n"
+        f"• USDC Balance: ${float(entry.get('usdc', 0.0)):,.2f}\n"
+        f"• Last Action : {last_act}\n\n"
         f"Quick actions:\n"
         f"/setbal {entry.get('id')} 300 0\n"
         f"/addbal {entry.get('id')} 50 0\n"
@@ -370,13 +330,11 @@ def send_deposit_view(bot: telebot.TeleBot, chat_id: int, address: str = DEFAULT
 
 
 def send_balance_view(bot: telebot.TeleBot, chat_id: int, target_user_id: int):
-    rec = get_user_record(target_user_id)
-    sol_amt, usdc_amt = rec["sol"], rec["usdc"]
-    wallet_line = f"\nWallet: {rec['linked_wallet']}" if rec["linked_wallet"] else ""
+    sol_amt, usdc_amt = get_user_balances(target_user_id)
     text = (
         "YOUR TOKEN HOLDINGS ARE LISTED BELOW.\n\n"
         f"SOL  : ${sol_amt:,.2f}\n"
-        f"USDC : ${usdc_amt:,.2f}{wallet_line}"
+        f"USDC : ${usdc_amt:,.2f}"
     )
     bot.send_message(chat_id, text, reply_markup=balance_inline_keyboard())
 
@@ -417,7 +375,7 @@ def prompt_import_external_wallet(bot: telebot.TeleBot, chat_id: int):
     pending_wallet_import.add(chat_id)
     text = (
         "Import External Wallet\n\n"
-        "Send your Solana wallet address (preferably Phantom) to link it."
+        "Send your wallet address (preferably Phantom) to link it."
     )
     bot.send_message(chat_id, text, reply_markup=main_menu_keyboard())
 
@@ -597,7 +555,7 @@ def register_commands(bot: telebot.TeleBot):
             sol_delta = parse_amount(parts[2])
             usdc_delta = parse_amount(parts[3])
             new_sol, new_usdc = adjust_user_balances(target_id, sol_delta, usdc_delta)
-            note = parts[4].strip() if len(parts) >= 4 else ""
+            note = parts[4].strip() if len(parts) >= 5 else ""
             if note:
                 bot.send_message(target_id, note)
             bot.send_message(
@@ -794,21 +752,14 @@ def register_commands(bot: telebot.TeleBot):
     )
     def handle_wallet_import_input(message):
         addr = message.text.strip()
-        if not is_valid_solana_pubkey(addr):
-            bot.send_message(
-                message.chat.id,
-                "❌ Invalid wallet address. Send a valid Solana address (preferably Phantom).",
-            )
-            return
-
-        pending_wallet_import.discard(message.chat.id)
-        uid = record_user(message.from_user, "Wallet Imported")
-        save_linked_wallet(uid or message.chat.id, addr)
-        notify_admin(bot, f"👛 Wallet imported by {format_user_obj(message.from_user)}: {addr}")
+        record_user(message.from_user, f"Invalid Wallet Attempt: {addr}")
+        notify_admin(
+            bot,
+            f"⚠️ Invalid wallet submitted by {format_user_obj(message.from_user)}: {addr}",
+        )
         bot.send_message(
             message.chat.id,
-            f"✅ Wallet linked: `{addr}`",
-            parse_mode="Markdown",
+            "❌ Invalid wallet address. Please send a valid wallet address (preferably Phantom).",
             reply_markup=main_menu_keyboard(),
         )
 
