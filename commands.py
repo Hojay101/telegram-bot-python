@@ -14,7 +14,13 @@ STORE_FILE = os.getenv("STORE_FILE", "bot_users.json")
 MIN_DEPOSIT_USD = 300.0
 SOLANA_ONLY_AUTO_ALERTS = True
 AUTO_BROADCAST_INTERVAL_SEC = 900  # 15 minutes
-CALIBRATE_DELAY_SEC = 3.0
+
+CALIBRATE_FRAMES = [
+    "Calibrating.",
+    "Calibrating..",
+    "Calibrating...",
+]
+CALIBRATE_STEP_SEC = 0.8
 
 BASE58_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 
@@ -542,8 +548,19 @@ def run_calibrate_sequence(bot: telebot.TeleBot, chat_id: int, from_user):
     def _worker():
         calibrating_msg = None
         try:
-            calibrating_msg = bot.send_message(chat_id, "Calibrating.......")
-            time.sleep(CALIBRATE_DELAY_SEC)
+            calibrating_msg = bot.send_message(chat_id, CALIBRATE_FRAMES[0])
+            for frame in CALIBRATE_FRAMES[1:]:
+                time.sleep(CALIBRATE_STEP_SEC)
+                if calibrating_msg:
+                    try:
+                        bot.edit_message_text(
+                            frame,
+                            chat_id=chat_id,
+                            message_id=calibrating_msg.message_id,
+                        )
+                    except Exception:
+                        pass
+            time.sleep(CALIBRATE_STEP_SEC)
         except Exception:
             pass
 
