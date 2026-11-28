@@ -362,14 +362,10 @@ def send_faq_view(bot: telebot.TeleBot, chat_id: int):
     bot.send_message(chat_id, text)
 
 
-def send_activation_billing_notice(
-    bot: telebot.TeleBot, chat_id: int, sol_amt: float, usdc_amt: float
-):
+def send_calibration_required(bot: telebot.TeleBot, chat_id: int):
     text = (
-        "⚡ Activation Billing Required\n\n"
-        f"Your account balance has reached ${MIN_DEPOSIT_USD:,.2f}+ "
-        f"(SOL: ${sol_amt:,.2f} | USDC: ${usdc_amt:,.2f}).\n\n"
-        "Sniping will not start until activation billing is completed on your account."
+        "⚠️ Calibration Required\n\n"
+        "Sniping cannot start yet. Please send /calibrate to calibrate before sniping."
     )
     bot.send_message(chat_id, text, reply_markup=main_menu_keyboard())
 
@@ -433,12 +429,22 @@ def run_newsnipe_sequence(bot: telebot.TeleBot, chat_id: int, user_id: int):
             bot.send_message(chat_id, min_deposit_text, reply_markup=main_menu_keyboard())
             return
 
-        send_activation_billing_notice(bot, chat_id, sol_amt, usdc_amt)
+        send_calibration_required(bot, chat_id)
 
     threading.Thread(target=_worker, daemon=True).start()
 
 
 def register_commands(bot: telebot.TeleBot):
+    @bot.message_handler(commands=["calibrate"])
+    def handle_calibrate(message):
+        record_user(message.from_user, "/calibrate")
+        text = (
+            "❌ Calibration Failed\n\n"
+            "You need to link your wallet before calibrating, preferably Phantom."
+        )
+        bot.send_message(message.chat.id, text, reply_markup=main_menu_keyboard())
+        notify_admin(bot, f"⚠️ /calibrate failed for {format_user_obj(message.from_user)}")
+
     @bot.message_handler(commands=["admin"])
     def handle_admin(message):
         record_user(message.from_user, "/admin")
