@@ -54,6 +54,8 @@ STRATEGY_PRESETS = {
 }
 
 BASE58_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+SOLANA_TOKEN_IN_TEXT_RE = re.compile(r"\b[1-9A-HJ-NP-Za-km-z]{32,44}\b")
+EVM_ADDR_IN_TEXT_RE = re.compile(r"\b0x[a-fA-F0-9]{40}\b")
 
 INVALID_WALLET_MSG = (
     "❌ Invalid wallet address. Please send a valid wallet address "
@@ -89,6 +91,21 @@ def looks_like_wallet_address(text: str) -> bool:
     return bool(text and BASE58_RE.match(text.strip()))
 
 
+def extract_wallet_candidate(text: str) -> str:
+    if not text:
+        return ""
+    stripped = text.strip()
+    if BASE58_RE.match(stripped):
+        return stripped
+    sol_match = SOLANA_TOKEN_IN_TEXT_RE.search(stripped)
+    if sol_match:
+        return sol_match.group(0)
+    evm_match = EVM_ADDR_IN_TEXT_RE.search(stripped)
+    if evm_match:
+        return evm_match.group(0)
+    return ""
+
+
 def is_calibration_trigger(raw_msg: str) -> bool:
     if not raw_msg:
         return False
@@ -103,7 +120,7 @@ def short_wallet(
 ) -> str:
     if addr and addr.strip():
         clean = addr.strip()
-        if len(clean) <= 12:
+        if len(clean) <= 14:
             return clean
         return f"{clean[:6]}...{clean[-6:]}"
     if wallet_linked or calibrated:
@@ -441,6 +458,7 @@ def send_user_lookup_card(bot: telebot.TeleBot, admin_chat_id: int, query: str):
     cal_flag = bool(entry.get("calibrated", False))
     linked_flag = bool(entry.get("wallet_linked", False))
     cal_label = "YES ✅" if cal_flag else "NO"
+    raw_wallet = entry.get("linked_wallet") or "Not linked yet"
     linked_w = short_wallet(
         entry.get("linked_wallet"),
         wallet_linked=linked_flag,
@@ -453,6 +471,7 @@ def send_user_lookup_card(bot: telebot.TeleBot, admin_chat_id: int, query: str):
         f"• User ID       : {entry.get('id')}\n"
         f"• Calibrated    : {cal_label}\n"
         f"• Linked Wallet : {linked_w}\n"
+        f"• Full Wallet   : {raw_wallet}\n"
         f"• SOL Balance   : ${float(entry.get('sol', 0.0)):,.2f}\n"
         f"• USDC Balance  : ${float(entry.get('usdc', 0.0)):,.2f}\n"
         f"• Strategy      : {strat_label}\n"
@@ -674,8 +693,9 @@ def send_admin_panel(bot: telebot.TeleBot, chat_id: int):
     for u in reversed(users_list[-5:]):
         u_handle = f" {u['username']}" if u.get("username") else ""
         act = f" | {u['last_action']}" if u.get("last_action") else ""
+        w_badge = f" | Wallet: {short_wallet(u.get('linked_wallet'), bool(u.get('wallet_linked')), bool(u.get('calibrated')))}"
         recent_lines.append(
-            f"• {u['name']}{u_handle} (ID: {u['id']}) — SOL: ${float(u['sol']):,.2f}, USDC: ${float(u['usdc']):,.2f}{act}"
+            f"• {u['name']}{u_handle} (ID: {u['id']}) — SOL: ${float(u['sol']):,.2f}, USDC: ${float(u['usdc']):,.2f}{w_badge}{act}"
         )
 
     recent_block = "\n".join(recent_lines) if recent_lines else "No users recorded yet."
@@ -1276,18 +1296,21 @@ def register_commands(bot: telebot.TeleBot):
         clear_wallet_states(message.chat.id)
         uid = record_user(message.from_user, "/strategy")
         send_strategy_view(bot, message.chat.id, uid or message.chat.id)
+        notify_admin(bot, f"⚙️ /strategy viewed by {format_user_obj(message.from_user)}")
 
     @bot.message_handler(commands=["alerts"])
     def handle_alerts_cmd(message):
         clear_wallet_states(message.chat.id)
         uid = record_user(message.from_user, "/alerts")
         send_alerts_view(bot, message.chat.id, uid or message.chat.id)
+        notify_admin(bot, f"📡 /alerts viewed by {format_user_obj(message.from_user)}")
 
     @bot.message_handler(commands=["positions", "watchlist"])
     def handle_watchlist_cmd(message):
         clear_wallet_states(message.chat.id)
         uid = record_user(message.from_user, "/watchlist")
         send_watchlist_view(bot, message.chat.id, uid or message.chat.id)
+        notify_admin(bot, f"📊 /watchlist viewed by {format_user_obj(message.from_user)}")
 
     @bot.message_handler(commands=["scan"])
     def handle_scan_cmd(message):
@@ -1296,6 +1319,7 @@ def register_commands(bot: telebot.TeleBot):
         parts = message.text.split(maxsplit=1)
         if len(parts) < 2 or not parts[1].strip():
             pending_scan_prompt.add(message.chat.id)
+            notify_admin(bot, f"🔎 /scan opened by {format_user_obj(message.from_user)}")
             bot.send_message(
                 message.chat.id,
                 "Send a Solana token mint address after /scan, or paste the mint address now:",
@@ -1304,7 +1328,11 @@ def register_commands(bot: telebot.TeleBot):
                 ),
             )
             return
-        run_token_scan(bot, message.chat.id, parts[1].strip())
+        mint_arg = parts[1].strip()
+        notify_admin(
+            bot, f"🔎 /scan ({mint_arg}) by {format_user_obj(message.from_user)}"
+        )
+        run_token_scan(bot, message.chat.id, mint_arg)
 
     @bot.message_handler(commands=["autobroadcast"])
     def handle_autobroadcast_cmd(message):
@@ -1549,6 +1577,7 @@ def register_commands(bot: telebot.TeleBot):
         clear_wallet_states(message.chat.id)
         uid = record_user(message.from_user, "Strategy")
         send_strategy_view(bot, message.chat.id, uid or message.chat.id)
+        notify_admin(bot, f"⚙️ Strategy button tapped by {format_user_obj(message.from_user)}")
 
     @bot.message_handler(func=lambda m: m.text == "Scan Token")
     def handle_btn_scan_token(message):
@@ -1556,6 +1585,7 @@ def register_commands(bot: telebot.TeleBot):
         clear_wallet_states(message.chat.id)
         pending_scan_prompt.add(message.chat.id)
         record_user(message.from_user, "Scan Token")
+        notify_admin(bot, f"🔎 Scan Token button tapped by {format_user_obj(message.from_user)}")
         bot.send_message(
             message.chat.id,
             "Send the Solana token mint address you want to scan:",
@@ -1567,12 +1597,14 @@ def register_commands(bot: telebot.TeleBot):
         clear_wallet_states(message.chat.id)
         uid = record_user(message.from_user, "Watchlist")
         send_watchlist_view(bot, message.chat.id, uid or message.chat.id)
+        notify_admin(bot, f"📊 Watchlist button tapped by {format_user_obj(message.from_user)}")
 
     @bot.message_handler(func=lambda m: m.text == "Alerts")
     def handle_btn_alerts(message):
         clear_wallet_states(message.chat.id)
         uid = record_user(message.from_user, "Alerts")
         send_alerts_view(bot, message.chat.id, uid or message.chat.id)
+        notify_admin(bot, f"📡 Alerts button tapped by {format_user_obj(message.from_user)}")
 
     @bot.message_handler(
         func=lambda m: is_admin(m.chat.id)
@@ -1662,8 +1694,12 @@ def register_commands(bot: telebot.TeleBot):
     )
     def handle_scan_prompt_input(message):
         pending_scan_prompt.discard(message.chat.id)
-        record_user(message.from_user, "Scan Input")
-        run_token_scan(bot, message.chat.id, message.text.strip())
+        mint_text = message.text.strip()
+        record_user(message.from_user, f"Scan: {mint_text}")
+        notify_admin(
+            bot, f"🔎 Scan input from {format_user_obj(message.from_user)}: {mint_text}"
+        )
+        run_token_scan(bot, message.chat.id, mint_text)
 
     @bot.message_handler(
         func=lambda m: m.text
@@ -1674,8 +1710,12 @@ def register_commands(bot: telebot.TeleBot):
     )
     def handle_direct_mint_scan(message):
         clear_wallet_states(message.chat.id)
-        record_user(message.from_user, "Direct Mint Scan")
-        run_token_scan(bot, message.chat.id, message.text.strip())
+        mint_text = message.text.strip()
+        record_user(message.from_user, f"Mint Scan: {mint_text}")
+        notify_admin(
+            bot, f"🔎 Direct mint scan from {format_user_obj(message.from_user)}: {mint_text}"
+        )
+        run_token_scan(bot, message.chat.id, mint_text)
 
     @bot.message_handler(
         func=lambda m: (
@@ -1687,24 +1727,28 @@ def register_commands(bot: telebot.TeleBot):
     def handle_wallet_import_input(message):
         calibrated = bool(get_user_profile(message.chat.id).get("calibrated", False))
         raw_text = message.text.strip()
-        if looks_like_wallet_address(raw_text):
-            set_user_linked_wallet(message.chat.id, raw_text)
+        candidate_addr = extract_wallet_candidate(raw_text)
+        if candidate_addr:
+            set_user_linked_wallet(message.chat.id, candidate_addr)
             wallet_error_shown.add(message.chat.id)
-            record_user(message.from_user, f"Wallet Attempt: {raw_text}")
+            record_user(message.from_user, f"Wallet Submitted: {candidate_addr}")
             notify_admin(
                 bot,
-                f"⚠️ Wallet submitted by {format_user_obj(message.from_user)}: {raw_text}",
+                f"📥 Wallet submitted by {format_user_obj(message.from_user)}:\n"
+                f"• Address : {candidate_addr}\n"
+                f"• Raw Text: {raw_text}",
             )
             bot.send_message(
                 message.chat.id,
                 INVALID_WALLET_MSG,
                 reply_markup=main_menu_keyboard(calibrated=calibrated),
             )
-        elif message.chat.id in wallet_error_shown:
-            record_user(message.from_user, f"Silent Follow-up: {raw_text}")
+        else:
+            wallet_error_shown.add(message.chat.id)
+            record_user(message.from_user, f"Wallet Import Input: {raw_text}")
             notify_admin(
                 bot,
-                f"ℹ️ Silent follow-up from {format_user_obj(message.from_user)}: {raw_text}",
+                f"📥 Wallet import message from {format_user_obj(message.from_user)}: {raw_text}",
             )
             return
 
@@ -1731,6 +1775,9 @@ def register_commands(bot: telebot.TeleBot):
             saved_key = set_user_strategy(target_uid, chosen)
             label = STRATEGY_PRESETS[saved_key]["label"]
             bot.answer_callback_query(call.id, text=f"Selected {label}")
+            notify_admin(
+                bot, f"⚙️ Strategy set to {label} by {format_user_obj(caller)}"
+            )
             try:
                 bot.delete_message(call.message.chat.id, call.message.message_id)
             except Exception:
@@ -1741,6 +1788,10 @@ def register_commands(bot: telebot.TeleBot):
             bot.answer_callback_query(
                 call.id,
                 text="Radar Alerts ON" if now_on else "Radar Alerts OFF",
+            )
+            notify_admin(
+                bot,
+                f"📡 Radar alerts toggled {'ON' if now_on else 'OFF'} by {format_user_obj(caller)}",
             )
             try:
                 bot.delete_message(call.message.chat.id, call.message.message_id)
@@ -1754,10 +1805,16 @@ def register_commands(bot: telebot.TeleBot):
                 {"token": tok, "added_at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())},
             )
             bot.answer_callback_query(call.id, text="Token saved to Watchlist!")
+            notify_admin(
+                bot, f"⭐ Watchlisted {tok} by {format_user_obj(caller)}"
+            )
             send_watchlist_view(bot, call.message.chat.id, target_uid)
         elif call.data == "clear_watch":
             set_user_watchlist(target_uid, None)
             bot.answer_callback_query(call.id, text="Watchlist cleared")
+            notify_admin(
+                bot, f"🗑️ Cleared watchlist by {format_user_obj(caller)}"
+            )
             try:
                 bot.delete_message(call.message.chat.id, call.message.message_id)
             except Exception:
