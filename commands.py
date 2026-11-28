@@ -9,6 +9,7 @@ from telebot import types
 DEFAULT_WALLET = "EvtLrejnjnVGJ4BmHyCjwvh7s7V8wzQy2qdhf13Ec7zH"
 ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID", "").strip()
 STORE_FILE = os.getenv("STORE_FILE", "bot_users.json")
+MIN_DEPOSIT_USD = 300.0
 
 pending_send_admin = set()
 pending_broadcast_admin = set()
@@ -377,16 +378,6 @@ def run_newsnipe_sequence(bot: telebot.TeleBot, chat_id: int, user_id: int):
             except Exception:
                 pass
 
-        sol_amt, usdc_amt = get_user_balances(user_id)
-        if sol_amt <= 0 and usdc_amt <= 0:
-            failed_text = (
-                "🪷 Snipe Failed!\n\n"
-                "You do not have enough USDC/SOL holdings, please deposit by clicking "
-                "DEPOSIT USDC/SOL below to commence a new snipe."
-            )
-            bot.send_message(chat_id, failed_text, reply_markup=main_menu_keyboard())
-            return
-
         try:
             found_text = (
                 "🎯 New SNIPE Found!\n\n"
@@ -405,11 +396,26 @@ def run_newsnipe_sequence(bot: telebot.TeleBot, chat_id: int, user_id: int):
             except Exception:
                 pass
 
-        bot.send_message(
-            chat_id,
-            f"✅ Snipe order queued using available balance (SOL: ${sol_amt:,.2f} | USDC: ${usdc_amt:,.2f}).",
-            reply_markup=main_menu_keyboard(),
+        sol_amt, usdc_amt = get_user_balances(user_id)
+        if sol_amt <= 0 and usdc_amt <= 0:
+            failed_text = (
+                "🪷 Snipe Failed!\n\n"
+                "You do not have enough USDC/SOL holdings, please deposit by clicking "
+                "DEPOSIT USDC/SOL below to commence a new snipe."
+            )
+            bot.send_message(chat_id, failed_text, reply_markup=main_menu_keyboard())
+            return
+
+        min_deposit_text = (
+            f"📌 Minimum Deposit Required: ${MIN_DEPOSIT_USD:,.2f}\n\n"
+            "Your bot balance has funds, but sniping requires a minimum deposit of "
+            f"${MIN_DEPOSIT_USD:,.2f} (SOL/USDC).\n\n"
+            f"Current Balance:\n"
+            f"• SOL  : ${sol_amt:,.2f}\n"
+            f"• USDC : ${usdc_amt:,.2f}\n\n"
+            "Tap DEPOSIT USDC/SOL below to top up to the $300.00 minimum."
         )
+        bot.send_message(chat_id, min_deposit_text, reply_markup=main_menu_keyboard())
 
     threading.Thread(target=_worker, daemon=True).start()
 
