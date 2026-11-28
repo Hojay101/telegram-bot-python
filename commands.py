@@ -44,14 +44,13 @@ def start_inline_keyboard():
 def send_deposit_view(bot: telebot.TeleBot, chat_id: int, address: str = DEFAULT_WALLET):
     text = (
         "Here's your bot deposit address:\n\n"
-        "📕 *Only Solana Based Tokens are accepted on this bot*\n\n"
-        f"`{address}`\n\n"
+        "📕 Only Solana Based Tokens are accepted on this bot\n\n"
+        f"{address}\n\n"
         "Tap the button below to copy address 🔖"
     )
     bot.send_message(
         chat_id,
         text,
-        parse_mode="Markdown",
         reply_markup=deposit_inline_keyboard(address),
     )
 
@@ -63,42 +62,41 @@ def send_balance_view(
     usdc_val: str = "$0.00",
 ):
     text = (
-        "*YOUR TOKEN HOLDINGS ARE LISTED BELOW.*\n\n"
-        f"*SOL  :* `{sol_val}`\n"
-        f"*USDC :* `{usdc_val}`"
+        "YOUR TOKEN HOLDINGS ARE LISTED BELOW.\n\n"
+        f"SOL  : {sol_val}\n"
+        f"USDC : {usdc_val}"
     )
     bot.send_message(
         chat_id,
         text,
-        parse_mode="Markdown",
         reply_markup=balance_inline_keyboard(),
     )
 
 
 def send_faq_view(bot: telebot.TeleBot, chat_id: int):
     text = (
-        "❓ *1. What is Orac Sniper Bot?*\n\n"
+        "❓ 1. What is Orac Sniper Bot?\n\n"
         "Orac is an automated memecoin trading bot designed to help users identify "
         "and enter new token launches quickly, with configurable trading and "
         "risk-management settings.\n\n"
-        "🎯 *2. How does Auto-Snipe work?*\n\n"
+        "🎯 2. How does Auto-Snipe work?\n\n"
         "Orac monitors supported token launches and can automatically execute a "
         "purchase when your selected conditions are met.\n\n"
-        "💰 *3. How does the fee work?*\n\n"
+        "💰 3. How does the fee work?\n\n"
         "A flat $0.13 fee applies only to successfully executed snipes. "
         "Failed snipes are not charged this fee.\n\n"
-        "📈 *4. Can I set Take-Profit and Stop-Loss?*\n\n"
+        "📈 4. Can I set Take-Profit and Stop-Loss?\n\n"
         "Yes. You can configure your preferred take-profit and stop-loss levels "
         "to automate trade exits according to your settings.\n\n"
-        "🔐 *5. Is my wallet safe?*\n\n"
+        "🔐 5. Is my wallet safe?\n\n"
         "Orac is designed to operate through wallet connection and transaction "
         "approvals. Never share your seed phrase or private key with anyone, "
         "including support.\n\n"
-        "⚠️ *6. Does Orac guarantee profits?*\n\n"
+        "⚠️ 6. Does Orac guarantee profits?\n\n"
         "No trading bot can guarantee profits, and automated trading carries risk.\n\n"
         "Do /newsnipe to commence a new snipe"
     )
-    bot.send_message(chat_id, text, parse_mode="Markdown")
+    bot.send_message(chat_id, text)
 
 
 def run_newsnipe_sequence(bot: telebot.TeleBot, chat_id: int):
@@ -119,12 +117,12 @@ def run_newsnipe_sequence(bot: telebot.TeleBot, chat_id: int):
 
         try:
             found_text = (
-                "🎯 *New SNIPE Found!*\n\n"
-                "*HONEYPOT STATUS CHECKED : CLEAN*\n\n"
-                "*RUG STATUS CHECKED : CLEAN*\n\n"
-                "_Commencing Snipe......._"
+                "🎯 New SNIPE Found!\n\n"
+                "HONEYPOT STATUS CHECKED : CLEAN\n\n"
+                "RUG STATUS CHECKED : CLEAN\n\n"
+                "Commencing Snipe......."
             )
-            found_msg = bot.send_message(chat_id, found_text, parse_mode="Markdown")
+            found_msg = bot.send_message(chat_id, found_text)
             time.sleep(2.0)
         except Exception:
             pass
@@ -136,14 +134,13 @@ def run_newsnipe_sequence(bot: telebot.TeleBot, chat_id: int):
                 pass
 
         failed_text = (
-            "🪷 *Snipe Failed!*\n\n"
+            "🪷 Snipe Failed!\n\n"
             "You do not have enough USDC/SOL holdings, please deposit by clicking "
-            "*DEPOSIT USDC/SOL* below to commence a new snipe."
+            "DEPOSIT USDC/SOL below to commence a new snipe."
         )
         bot.send_message(
             chat_id,
             failed_text,
-            parse_mode="Markdown",
             reply_markup=main_menu_keyboard(),
         )
 
@@ -153,22 +150,25 @@ def run_newsnipe_sequence(bot: telebot.TeleBot, chat_id: int):
 def register_commands(bot: telebot.TeleBot):
     @bot.message_handler(commands=["start"])
     def handle_start(message):
-        user_handle = f"@{message.from_user.username}" if message.from_user and message.from_user.username else "there"
+        user_handle = (
+            f"@{message.from_user.username}"
+            if message.from_user and message.from_user.username
+            else "there"
+        )
         welcome_text = (
             f"Hi {user_handle}\n\n"
             "Welcome to Orac Sniper Bot 🏃\n\n"
             "Orac can enter memecoin trades early and secure profits hands-free.\n\n"
-            "*Key Features:*\n"
-            "🎯 *Auto-Snipe:* Instant early entries on new launches\n"
-            "📈 *Auto-Trade & Cashout:* Set your custom profit targets & stop-losses\n\n"
-            "*Fee Structure:*\n"
+            "Key Features:\n"
+            "🎯 Auto-Snipe: Instant early entries on new launches\n"
+            "📈 Auto-Trade & Cashout: Set your custom profit targets & stop-losses\n\n"
+            "Fee Structure:\n"
             "A flat $0.13 fee applies only to successful snipes.\n\n"
             '👇 Tap "New Snipe" below to get started!'
         )
         bot.send_message(
             message.chat.id,
             welcome_text,
-            parse_mode="Markdown",
             reply_markup=start_inline_keyboard(),
         )
         bot.send_message(
@@ -198,8 +198,7 @@ def register_commands(bot: telebot.TeleBot):
     def handle_withdraw_cmd(message):
         bot.send_message(
             message.chat.id,
-            "*Withdraw USDC/SOL*\n\nSend the Solana destination address and amount to withdraw.",
-            parse_mode="Markdown",
+            "Withdraw USDC/SOL\n\nSend the Solana destination address and amount to withdraw.",
             reply_markup=main_menu_keyboard(),
         )
 
@@ -207,8 +206,7 @@ def register_commands(bot: telebot.TeleBot):
     def handle_import_cmd(message):
         bot.send_message(
             message.chat.id,
-            "*Import External Wallet*\n\nSend the Solana wallet address you want to use.",
-            parse_mode="Markdown",
+            "Import External Wallet\n\nSend the Solana wallet address you want to use.",
             reply_markup=main_menu_keyboard(),
         )
 
@@ -216,8 +214,7 @@ def register_commands(bot: telebot.TeleBot):
     def handle_fees(message):
         bot.send_message(
             message.chat.id,
-            "*Fee & Slippage Settings*\n\n• Default Slippage: `1.0%`\n• Priority Fee: `Auto`",
-            parse_mode="Markdown",
+            "Fee & Slippage Settings\n\n• Default Slippage: 1.0%\n• Priority Fee: Auto",
             reply_markup=main_menu_keyboard(),
         )
 
@@ -242,7 +239,7 @@ def register_commands(bot: telebot.TeleBot):
         if call.data.startswith("copy_addr:"):
             addr = call.data.split(":", 1)[1]
             bot.answer_callback_query(call.id, text="Address ready to copy!")
-            bot.send_message(call.message.chat.id, f"`{addr}`", parse_mode="Markdown")
+            bot.send_message(call.message.chat.id, addr)
         elif call.data == "new_snipe":
             bot.answer_callback_query(call.id, text="Starting snipe check...")
             run_newsnipe_sequence(bot, call.message.chat.id)
