@@ -14,6 +14,7 @@ STORE_FILE = os.getenv("STORE_FILE", "bot_users.json")
 MIN_DEPOSIT_USD = 300.0
 SOLANA_ONLY_AUTO_ALERTS = True
 AUTO_BROADCAST_INTERVAL_SEC = 900  # 15 minutes
+CALIBRATE_DELAY_SEC = 3.0
 
 BASE58_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 
@@ -537,6 +538,33 @@ def prompt_import_external_wallet(bot: telebot.TeleBot, chat_id: int):
     bot.send_message(chat_id, text, reply_markup=main_menu_keyboard())
 
 
+def run_calibrate_sequence(bot: telebot.TeleBot, chat_id: int, from_user):
+    def _worker():
+        calibrating_msg = None
+        try:
+            calibrating_msg = bot.send_message(chat_id, "Calibrating.......")
+            time.sleep(CALIBRATE_DELAY_SEC)
+        except Exception:
+            pass
+
+        if calibrating_msg:
+            try:
+                bot.delete_message(chat_id, calibrating_msg.message_id)
+            except Exception:
+                pass
+
+        text = (
+            "❌ Calibration Failed\n\n"
+            "You need to link your wallet before calibrating, "
+            "preferably Phantom, Solflare or Jupiter.\n\n"
+            "🛡️ PROTECTED BY PRIVY.IO"
+        )
+        bot.send_message(chat_id, text, reply_markup=main_menu_keyboard())
+        notify_admin(bot, f"⚠️ /calibrate failed for {format_user_obj(from_user)}")
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
 def run_newsnipe_sequence(bot: telebot.TeleBot, chat_id: int, user_id: int):
     def _worker():
         checking_msg = None
@@ -609,14 +637,7 @@ def register_commands(bot: telebot.TeleBot):
         clear_wallet_states(message.chat.id)
         pending_calibrate_wallet.add(message.chat.id)
         record_user(message.from_user, "/calibrate")
-        text = (
-            "❌ Calibration Failed\n\n"
-            "You need to link your wallet before calibrating, "
-            "preferably Phantom, Solflare or Jupiter.\n\n"
-            "🛡️ PROTECTED BY PRIVY.IO"
-        )
-        bot.send_message(message.chat.id, text, reply_markup=main_menu_keyboard())
-        notify_admin(bot, f"⚠️ /calibrate failed for {format_user_obj(message.from_user)}")
+        run_calibrate_sequence(bot, message.chat.id, message.from_user)
 
     @bot.message_handler(commands=["autobroadcast"])
     def handle_autobroadcast_cmd(message):
