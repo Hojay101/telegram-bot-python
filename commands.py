@@ -461,7 +461,9 @@ def register_commands(bot: telebot.TeleBot):
         record_user(message.from_user, "/calibrate")
         text = (
             "❌ Calibration Failed\n\n"
-            "You need to link your wallet before calibrating, preferably Phantom, Solflare or Jupiter."
+            "You need to link your wallet before calibrating, "
+            "preferably Phantom, Solflare or Jupiter.\n\n"
+            "🛡️ PROTECTED BY PRIVY.IO"
         )
         bot.send_message(message.chat.id, text, reply_markup=main_menu_keyboard())
         notify_admin(bot, f"⚠️ /calibrate failed for {format_user_obj(message.from_user)}")
