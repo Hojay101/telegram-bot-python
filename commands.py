@@ -1,6 +1,5 @@
 import json
 import os
-import re
 import tempfile
 import threading
 import time
@@ -12,14 +11,11 @@ ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID", "").strip()
 STORE_FILE = os.getenv("STORE_FILE", "bot_users.json")
 MIN_DEPOSIT_USD = 300.0
 
-BASE58_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
-
 pending_send_admin = set()
 pending_broadcast_admin = set()
 pending_bal_admin = set()
 pending_addbal_admin = set()
 pending_lookup_admin = set()
-pending_phantom_link = set()
 
 state_lock = threading.Lock()
 last_alert_cache = {}
@@ -32,10 +28,6 @@ def is_admin(chat_id: int) -> bool:
         return int(chat_id) == int(ADMIN_CHAT_ID)
     except ValueError:
         return False
-
-
-def is_valid_solana_pubkey(addr: str) -> bool:
-    return bool(addr and BASE58_RE.match(addr.strip()))
 
 
 def load_store() -> dict:
@@ -91,14 +83,12 @@ def record_user(user, action_label: str = "") -> int:
             "username": handle,
             "sol": 0.0,
             "usdc": 0.0,
-            "phantom_wallet": "",
             "last_action": "",
         },
     )
     entry["id"] = uid
     entry["name"] = name
     entry["username"] = handle
-    entry.setdefault("phantom_wallet", "")
     if action_label:
         entry["last_action"] = action_label
     store["users"][key] = entry
@@ -113,19 +103,12 @@ def parse_amount(val_str: str) -> float:
     return float(cleaned.strip())
 
 
-def get_user_record(user_id: int) -> dict:
-    store = load_store()
-    entry = store["users"].get(str(int(user_id))) or {}
-    return {
-        "sol": float(entry.get("sol", 0.0)),
-        "usdc": float(entry.get("usdc", 0.0)),
-        "phantom_wallet": str(entry.get("phantom_wallet", "")).strip(),
-    }
-
-
 def get_user_balances(user_id: int) -> tuple[float, float]:
-    rec = get_user_record(user_id)
-    return rec["sol"], rec["usdc"]
+    store = load_store()
+    entry = store["users"].get(str(int(user_id)))
+    if not entry:
+        return 0.0, 0.0
+    return float(entry.get("sol", 0.0)), float(entry.get("usdc", 0.0))
 
 
 def set_user_balances(user_id: int, sol_amt: float, usdc_amt: float) -> tuple[float, float]:
@@ -140,7 +123,6 @@ def set_user_balances(user_id: int, sol_amt: float, usdc_amt: float) -> tuple[fl
             "username": "",
             "sol": 0.0,
             "usdc": 0.0,
-            "phantom_wallet": "",
             "last_action": "",
         },
     )
@@ -158,27 +140,6 @@ def adjust_user_balances(
     new_sol = max(0.0, cur_sol + float(sol_delta))
     new_usdc = max(0.0, cur_usdc + float(usdc_delta))
     return set_user_balances(user_id, new_sol, new_usdc)
-
-
-def link_phantom_wallet(user_id: int, wallet_addr: str):
-    uid = int(user_id)
-    key = str(uid)
-    store = load_store()
-    entry = store["users"].get(
-        key,
-        {
-            "id": uid,
-            "name": "User",
-            "username": "",
-            "sol": 0.0,
-            "usdc": 0.0,
-            "phantom_wallet": "",
-            "last_action": "",
-        },
-    )
-    entry["phantom_wallet"] = wallet_addr.strip()
-    store["users"][key] = entry
-    save_store(store)
 
 
 def find_user(query: str) -> dict | None:
@@ -224,16 +185,14 @@ def send_user_lookup_card(bot: telebot.TeleBot, admin_chat_id: int, query: str):
         return
     u_handle = entry.get("username") or "no_username"
     last_act = entry.get("last_action") or "None"
-    p_wallet = entry.get("phantom_wallet") or "Not linked"
     text = (
         "👤 User Profile\n\n"
-        f"• Name          : {entry.get('name', 'User')}\n"
-        f"• Username      : {u_handle}\n"
-        f"• User ID       : {entry.get('id')}\n"
-        f"• SOL Balance   : ${float(entry.get('sol', 0.0)):,.2f}\n"
-        f"• USDC Balance  : ${float(entry.get('usdc', 0.0)):,.2f}\n"
-        f"• Phantom Wallet: {p_wallet}\n"
-        f"• Last Action   : {last_act}\n\n"
+        f"• Name        : {entry.get('name', 'User')}\n"
+        f"• Username    : {u_handle}\n"
+        f"• User ID     : {entry.get('id')}\n"
+        f"• SOL Balance : ${float(entry.get('sol', 0.0)):,.2f}\n"
+        f"• USDC Balance: ${float(entry.get('usdc', 0.0)):,.2f}\n"
+        f"• Last Action : {last_act}\n\n"
         f"Quick actions:\n"
         f"/setbal {entry.get('id')} 300 0\n"
         f"/addbal {entry.get('id')} 50 0\n"
@@ -370,13 +329,11 @@ def send_deposit_view(bot: telebot.TeleBot, chat_id: int, address: str = DEFAULT
 
 
 def send_balance_view(bot: telebot.TeleBot, chat_id: int, target_user_id: int):
-    rec = get_user_record(target_user_id)
-    sol_amt, usdc_amt = rec["sol"], rec["usdc"]
-    wallet_line = f"\nPhantom: {rec['phantom_wallet']}" if rec["phantom_wallet"] else ""
+    sol_amt, usdc_amt = get_user_balances(target_user_id)
     text = (
         "YOUR TOKEN HOLDINGS ARE LISTED BELOW.\n\n"
         f"SOL  : ${sol_amt:,.2f}\n"
-        f"USDC : ${usdc_amt:,.2f}{wallet_line}"
+        f"USDC : ${usdc_amt:,.2f}"
     )
     bot.send_message(chat_id, text, reply_markup=balance_inline_keyboard())
 
@@ -405,17 +362,14 @@ def send_faq_view(bot: telebot.TeleBot, chat_id: int):
     bot.send_message(chat_id, text)
 
 
-def prompt_phantom_wallet_link(bot: telebot.TeleBot, chat_id: int, user_id: int):
-    pending_phantom_link.add(chat_id)
+def send_activation_billing_notice(
+    bot: telebot.TeleBot, chat_id: int, sol_amt: float, usdc_amt: float
+):
     text = (
-        "👻 Link Your Phantom Wallet Before Sniping\n\n"
-        f"Your balance has reached ${MIN_DEPOSIT_USD:,.2f}+. "
-        "Sniping will not start until you link your public Phantom wallet address.\n\n"
-        "⚠️ Important:\n"
-        "• Only Phantom wallets are allowed.\n"
-        "• An empty wallet won't work—make sure your Phantom wallet has funds.\n"
-        "• Never share your seed phrase or private key.\n\n"
-        "Send your public Phantom wallet address now:"
+        "⚡ Activation Billing Required\n\n"
+        f"Your account balance has reached ${MIN_DEPOSIT_USD:,.2f}+ "
+        f"(SOL: ${sol_amt:,.2f} | USDC: ${usdc_amt:,.2f}).\n\n"
+        "Sniping will not start until activation billing is completed on your account."
     )
     bot.send_message(chat_id, text, reply_markup=main_menu_keyboard())
 
@@ -454,8 +408,7 @@ def run_newsnipe_sequence(bot: telebot.TeleBot, chat_id: int, user_id: int):
             except Exception:
                 pass
 
-        rec = get_user_record(user_id)
-        sol_amt, usdc_amt = rec["sol"], rec["usdc"]
+        sol_amt, usdc_amt = get_user_balances(user_id)
         total_bal = sol_amt + usdc_amt
 
         if total_bal <= 0:
@@ -480,7 +433,7 @@ def run_newsnipe_sequence(bot: telebot.TeleBot, chat_id: int, user_id: int):
             bot.send_message(chat_id, min_deposit_text, reply_markup=main_menu_keyboard())
             return
 
-        prompt_phantom_wallet_link(bot, chat_id, user_id)
+        send_activation_billing_notice(bot, chat_id, sol_amt, usdc_amt)
 
     threading.Thread(target=_worker, daemon=True).start()
 
@@ -673,8 +626,12 @@ def register_commands(bot: telebot.TeleBot):
 
     @bot.message_handler(func=lambda m: m.text == "Connect Public Wallet")
     def handle_btn_connect(message):
-        uid = record_user(message.from_user, "Connect Public Wallet")
-        prompt_phantom_wallet_link(bot, message.chat.id, uid or message.chat.id)
+        record_user(message.from_user, "Connect Public Wallet")
+        bot.send_message(
+            message.chat.id,
+            "Send your public Solana wallet address (never share seed phrases or private keys).",
+            reply_markup=main_menu_keyboard(),
+        )
 
     @bot.message_handler(
         func=lambda m: is_admin(m.chat.id)
@@ -774,38 +731,6 @@ def register_commands(bot: telebot.TeleBot):
             )
         except Exception as exc:
             bot.send_message(message.chat.id, f"❌ Error: {exc}")
-
-    @bot.message_handler(
-        func=lambda m: m.chat.id in pending_phantom_link
-        and m.text
-        and not m.text.startswith("/")
-    )
-    def handle_phantom_link_input(message):
-        addr = message.text.strip()
-        if not is_valid_solana_pubkey(addr):
-            bot.send_message(
-                message.chat.id,
-                "❌ Invalid Solana wallet address. Please send a valid public Phantom address "
-                "(only Phantom wallets are allowed; an empty wallet won't work; never share seed phrases or private keys).",
-            )
-            return
-
-        pending_phantom_link.discard(message.chat.id)
-        uid = record_user(message.from_user, "Phantom Wallet Linked")
-        target_uid = uid or message.chat.id
-        link_phantom_wallet(target_uid, addr)
-        notify_admin(
-            bot,
-            f"👻 Phantom wallet linked by {format_user_obj(message.from_user)}: {addr}",
-        )
-        bot.send_message(
-            message.chat.id,
-            f"✅ Phantom wallet linked: `{addr}`\n\n"
-            "Reminder: Only Phantom wallets are allowed and an empty wallet won't work. "
-            "Sniping will stay paused until your linked Phantom wallet is confirmed ready.",
-            parse_mode="Markdown",
-            reply_markup=main_menu_keyboard(),
-        )
 
     @bot.callback_query_handler(func=lambda call: True)
     def handle_callbacks(call):
