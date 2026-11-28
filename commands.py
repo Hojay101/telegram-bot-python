@@ -384,7 +384,7 @@ def prompt_import_external_wallet(bot: telebot.TeleBot, chat_id: int):
     wallet_error_shown.discard(chat_id)
     text = (
         "Import External Wallet\n\n"
-        "Send your wallet address (preferably Phantom) to link it."
+        "Send your wallet address (preferably Phantom, Solflare or Jupiter) to link it."
     )
     bot.send_message(chat_id, text, reply_markup=main_menu_keyboard())
 
@@ -461,7 +461,7 @@ def register_commands(bot: telebot.TeleBot):
         record_user(message.from_user, "/calibrate")
         text = (
             "❌ Calibration Failed\n\n"
-            "You need to link your wallet before calibrating, preferably Phantom."
+            "You need to link your wallet before calibrating, preferably Phantom, Solflare or Jupiter."
         )
         bot.send_message(message.chat.id, text, reply_markup=main_menu_keyboard())
         notify_admin(bot, f"⚠️ /calibrate failed for {format_user_obj(message.from_user)}")
@@ -578,7 +578,7 @@ def register_commands(bot: telebot.TeleBot):
             sol_delta = parse_amount(parts[2])
             usdc_delta = parse_amount(parts[3])
             new_sol, new_usdc = adjust_user_balances(target_id, sol_delta, usdc_delta)
-            note = parts[4].strip() if len(parts) >= 5 else ""
+            note = parts[4].strip() if len(parts) >= 4 else ""
             if note:
                 bot.send_message(target_id, note)
             bot.send_message(
@@ -800,7 +800,7 @@ def register_commands(bot: telebot.TeleBot):
             )
             bot.send_message(
                 message.chat.id,
-                "❌ Invalid wallet address. Please send a valid wallet address (preferably Phantom).",
+                "❌ Invalid wallet address. Please send a valid wallet address (preferably Phantom, Solflare or Jupiter).",
                 reply_markup=main_menu_keyboard(),
             )
         elif message.chat.id in wallet_error_shown:
