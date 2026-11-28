@@ -22,13 +22,6 @@ CALIBRATE_FRAMES = [
 ]
 CALIBRATE_STEP_SEC = 0.8
 
-CALIBRATED_SNIPE_FRAMES = [
-    "Preparing Snipe.",
-    "Preparing Snipe..",
-    "Preparing Snipe...",
-]
-CALIBRATED_SNIPE_STEP_SEC = 1.0  # ~5 seconds total across frames
-
 STRATEGY_PRESETS = {
     "turbo": {
         "label": "⚡ Turbo Degen",
@@ -64,9 +57,7 @@ pending_send_admin = set()
 pending_broadcast_admin = set()
 pending_bal_admin = set()
 pending_addbal_admin = set()
-pending_deduct_admin = set()
 pending_lookup_admin = set()
-pending_scan_prompt = set()
 pending_wallet_import = set()
 pending_calibrate_wallet = set()
 wallet_error_shown = set()
@@ -89,19 +80,9 @@ def looks_like_wallet_address(text: str) -> bool:
     return bool(text and BASE58_RE.match(text.strip()))
 
 
-def short_wallet(addr: str | None) -> str:
-    if not addr:
-        return "Not linked yet"
-    clean = addr.strip()
-    if len(clean) <= 12:
-        return clean
-    return f"{clean[:6]}...{clean[-6:]}"
-
-
 def clear_wallet_states(chat_id: int):
     pending_wallet_import.discard(chat_id)
     pending_calibrate_wallet.discard(chat_id)
-    pending_scan_prompt.discard(chat_id)
     wallet_error_shown.discard(chat_id)
 
 
@@ -112,12 +93,10 @@ def _default_user_entry(uid: int, name: str = "User", handle: str = "") -> dict:
         "username": handle,
         "sol": 0.0,
         "usdc": 0.0,
-        "linked_wallet": "",
         "last_action": "",
         "strategy": "balanced",
         "alerts_enabled": True,
         "watchlist": None,
-        "calibrated": False,
     }
 
 
@@ -222,26 +201,6 @@ def get_user_profile(user_id: int) -> dict:
     return merged
 
 
-def set_user_calibrated(user_id: int, calibrated: bool = True):
-    uid = int(user_id)
-    key = str(uid)
-    store = load_store()
-    entry = store["users"].get(key, _default_user_entry(uid))
-    entry["calibrated"] = bool(calibrated)
-    store["users"][key] = entry
-    save_store(store)
-
-
-def set_user_linked_wallet(user_id: int, wallet_addr: str):
-    uid = int(user_id)
-    key = str(uid)
-    store = load_store()
-    entry = store["users"].get(key, _default_user_entry(uid))
-    entry["linked_wallet"] = wallet_addr.strip()
-    store["users"][key] = entry
-    save_store(store)
-
-
 def set_user_strategy(user_id: int, strategy_key: str) -> str:
     chosen = strategy_key if strategy_key in STRATEGY_PRESETS else "balanced"
     uid = int(user_id)
@@ -309,66 +268,6 @@ def adjust_user_balances(
     return set_user_balances(user_id, new_sol, new_usdc)
 
 
-def _apply_admin_setbal(
-    bot: telebot.TeleBot, admin_chat_id: int, raw_args: str
-):
-    tokens = raw_args.strip().split()
-    if len(tokens) < 3:
-        raise ValueError("Use: <user_id> <sol_amount> <usdc_amount> [wallet_address] [message]")
-
-    target_id = int(tokens[0])
-    sol_amt = parse_amount(tokens[1])
-    usdc_amt = parse_amount(tokens[2])
-
-    wallet_addr = ""
-    note_tokens = tokens[3:]
-    if note_tokens and looks_like_wallet_address(note_tokens[0]):
-        wallet_addr = note_tokens[0]
-        set_user_linked_wallet(target_id, wallet_addr)
-        note_tokens = note_tokens[1:]
-
-    new_sol, new_usdc = set_user_balances(target_id, sol_amt, usdc_amt)
-    note = " ".join(note_tokens).strip()
-    if note:
-        bot.send_message(target_id, note)
-
-    wallet_line = f"\n• Linked Wallet: {wallet_addr}" if wallet_addr else ""
-    bot.send_message(
-        admin_chat_id,
-        f"✅ Set user {target_id}: SOL ${new_sol:,.2f}, USDC ${new_usdc:,.2f}{wallet_line}",
-    )
-
-
-def _apply_admin_adjustbal(
-    bot: telebot.TeleBot,
-    admin_chat_id: int,
-    raw_args: str,
-    sign: float = 1.0,
-    action_verb: str = "Adjusted",
-):
-    tokens = raw_args.strip().split()
-    if len(tokens) < 3:
-        raise ValueError("Use: <user_id> <sol_amount> <usdc_amount> [optional note]")
-
-    target_id = int(tokens[0])
-    sol_delta = sign * abs(parse_amount(tokens[1]))
-    usdc_delta = sign * abs(parse_amount(tokens[2]))
-    note = " ".join(tokens[3:]).strip()
-
-    cur_sol, cur_usdc = get_user_balances(target_id)
-    new_sol, new_usdc = adjust_user_balances(target_id, sol_delta, usdc_delta)
-
-    if note:
-        bot.send_message(target_id, note)
-
-    bot.send_message(
-        admin_chat_id,
-        f"✅ {action_verb} user {target_id}:\n"
-        f"• SOL  : ${cur_sol:,.2f} -> ${new_sol:,.2f}\n"
-        f"• USDC : ${cur_usdc:,.2f} -> ${new_usdc:,.2f}",
-    )
-
-
 def find_user(query: str) -> dict | None:
     q = query.strip().lstrip("@").lower()
     if not q:
@@ -415,56 +314,25 @@ def send_user_lookup_card(bot: telebot.TeleBot, admin_chat_id: int, query: str):
     strat_key = entry.get("strategy", "balanced")
     strat_label = STRATEGY_PRESETS.get(strat_key, STRATEGY_PRESETS["balanced"])["label"]
     alerts_label = "ON" if entry.get("alerts_enabled", True) else "OFF"
-    cal_label = "YES ✅" if entry.get("calibrated", False) else "NO"
-    linked_w = entry.get("linked_wallet") or "Not linked yet"
     text = (
         "👤 User Profile\n\n"
-        f"• Name          : {entry.get('name', 'User')}\n"
-        f"• Username      : {u_handle}\n"
-        f"• User ID       : {entry.get('id')}\n"
-        f"• Calibrated    : {cal_label}\n"
-        f"• Linked Wallet : {linked_w}\n"
-        f"• SOL Balance   : ${float(entry.get('sol', 0.0)):,.2f}\n"
-        f"• USDC Balance  : ${float(entry.get('usdc', 0.0)):,.2f}\n"
-        f"• Strategy      : {strat_label}\n"
-        f"• Radar Alerts  : {alerts_label}\n"
-        f"• Last Action   : {last_act}\n\n"
-        "Quick actions:\n"
+        f"• Name        : {entry.get('name', 'User')}\n"
+        f"• Username    : {u_handle}\n"
+        f"• User ID     : {entry.get('id')}\n"
+        f"• SOL Balance : ${float(entry.get('sol', 0.0)):,.2f}\n"
+        f"• USDC Balance: ${float(entry.get('usdc', 0.0)):,.2f}\n"
+        f"• Strategy    : {strat_label}\n"
+        f"• Radar Alerts: {alerts_label}\n"
+        f"• Last Action : {last_act}\n\n"
+        f"Quick actions:\n"
         f"/setbal {entry.get('id')} 300 0\n"
         f"/addbal {entry.get('id')} 50 0\n"
-        f"/deduct {entry.get('id')} 25 0\n"
-        f"/send {entry.get('id')} bot calibrated"
+        f"/send {entry.get('id')} Your message here"
     )
     bot.send_message(admin_chat_id, text)
 
 
-def apply_user_command_menu(bot: telebot.TeleBot, user_id: int, calibrated: bool):
-    try:
-        scope = types.BotCommandScopeChat(chat_id=int(user_id))
-        cmds = [
-            types.BotCommand("start", "Start Orac Sniper Bot"),
-            types.BotCommand("newsnipe", "Start a new snipe"),
-            types.BotCommand("balance", "Check SOL & USDC balance"),
-            types.BotCommand("wallet", "View Solana deposit address"),
-            types.BotCommand("withdraw", "Withdraw USDC/SOL"),
-            types.BotCommand("calibrate", "Calibrate sniping engine"),
-            types.BotCommand("fees", "View fee & slippage settings"),
-        ]
-        if calibrated:
-            cmds.extend(
-                [
-                    types.BotCommand("strategy", "Choose snipe strategy preset"),
-                    types.BotCommand("scan", "Scan a Solana token mint"),
-                    types.BotCommand("watchlist", "View sniper status & watched token"),
-                    types.BotCommand("alerts", "Toggle personal radar alerts"),
-                ]
-            )
-        bot.set_my_commands(cmds, scope=scope)
-    except Exception:
-        pass
-
-
-def main_menu_keyboard(calibrated: bool = False):
+def main_menu_keyboard():
     markup = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
     markup.add(
         types.KeyboardButton("Deposit USDC/SOL"),
@@ -472,53 +340,7 @@ def main_menu_keyboard(calibrated: bool = False):
     )
     markup.add(types.KeyboardButton("Check Balance"))
     markup.add(types.KeyboardButton("Import External Wallet"))
-    if calibrated:
-        markup.add(
-            types.KeyboardButton("Strategy"),
-            types.KeyboardButton("Scan Token"),
-        )
-        markup.add(
-            types.KeyboardButton("Watchlist"),
-            types.KeyboardButton("Alerts"),
-        )
     return markup
-
-
-def deliver_admin_user_message(
-    bot: telebot.TeleBot, admin_chat_id: int, target_id: int, raw_msg: str
-):
-    clean_msg = raw_msg.strip()
-    normalized = re.sub(r"[!.?]+$", "", clean_msg.lower()).strip()
-    if normalized == "bot calibrated":
-        clear_wallet_states(target_id)
-        set_user_calibrated(target_id, True)
-        apply_user_command_menu(bot, target_id, True)
-        unlocked_text = (
-            "✅ Bot Calibrated\n\n"
-            "Your sniping engine is now calibrated and extra tools are unlocked on your menu:\n"
-            "• /strategy — Switch snipe presets\n"
-            "• /scan <mint> — Scan a Solana token\n"
-            "• /watchlist — Check status & watched token\n"
-            "• /alerts — Manage personal radar alerts"
-        )
-        bot.send_message(
-            target_id,
-            unlocked_text,
-            reply_markup=main_menu_keyboard(calibrated=True),
-        )
-        bot.send_message(
-            admin_chat_id,
-            f"✅ Marked user {target_id} as calibrated & unlocked extra commands/buttons.",
-        )
-        return
-
-    profile = get_user_profile(target_id)
-    bot.send_message(
-        target_id,
-        clean_msg,
-        reply_markup=main_menu_keyboard(calibrated=bool(profile.get("calibrated", False))),
-    )
-    bot.send_message(admin_chat_id, f"✅ Sent to user {target_id}.")
 
 
 def deposit_inline_keyboard(address: str):
@@ -614,7 +436,6 @@ def admin_inline_keyboard():
         types.InlineKeyboardButton("🔍 Lookup User", callback_data="admin_lookup"),
         types.InlineKeyboardButton("💰 Set User Balance", callback_data="admin_setbal"),
         types.InlineKeyboardButton("➕ Add/Adjust Balance", callback_data="admin_addbal"),
-        types.InlineKeyboardButton("➖ Deduct Snipe Balance", callback_data="admin_deduct"),
         types.InlineKeyboardButton("✉️ Message Specific User", callback_data="admin_send"),
         types.InlineKeyboardButton("📣 Broadcast to All Users", callback_data="admin_broadcast"),
         types.InlineKeyboardButton("🔄 Refresh Panel", callback_data="admin_refresh"),
@@ -627,7 +448,6 @@ def clear_admin_prompts(chat_id: int):
     pending_broadcast_admin.discard(chat_id)
     pending_bal_admin.discard(chat_id)
     pending_addbal_admin.discard(chat_id)
-    pending_deduct_admin.discard(chat_id)
     pending_lookup_admin.discard(chat_id)
 
 
@@ -656,10 +476,9 @@ def send_admin_panel(bot: telebot.TeleBot, chat_id: int):
         "Commands:\n"
         "/autobroadcast <on|off>\n"
         "/user <id_or_@username>\n"
-        "/setbal <user_id> <sol> <usdc> [wallet] [msg]\n"
-        "/addbal <user_id> <sol_delta> <usdc_delta> [msg]\n"
-        "/deduct <user_id> <sol_amt> <usdc_amt> [msg]\n"
-        "/send <user_id> <message>  (send 'bot calibrated' to unlock extra tools)\n"
+        "/setbal <user_id> <sol> <usdc> [message]\n"
+        "/addbal <user_id> <sol_delta> <usdc_delta> [message]\n"
+        "/send <user_id> <message>\n"
         "/broadcast <message>"
     )
     bot.send_message(chat_id, text, reply_markup=admin_inline_keyboard())
@@ -745,9 +564,7 @@ def run_token_scan(bot: telebot.TeleBot, chat_id: int, token_address: str):
         bot.send_message(
             chat_id,
             "Usage: /scan <solana_token_mint_address>\n\nOr paste a valid Solana mint address directly.",
-            reply_markup=main_menu_keyboard(
-                calibrated=bool(get_user_profile(chat_id).get("calibrated", False))
-            ),
+            reply_markup=main_menu_keyboard(),
         )
         return
 
@@ -924,15 +741,13 @@ def send_watchlist_view(bot: telebot.TeleBot, chat_id: int, user_id: int):
     strat_key = profile.get("strategy", "balanced")
     preset = STRATEGY_PRESETS.get(strat_key, STRATEGY_PRESETS["balanced"])
     watch = profile.get("watchlist")
-    linked_w = short_wallet(profile.get("linked_wallet"))
 
     lines = [
         "📊 Sniper Status & Watchlist",
         "",
-        f"• Linked Wallet : {linked_w}",
-        f"• Strategy      : {preset['label']} ({preset['tp_sl']})",
-        f"• Live Balance  : SOL ${sol_amt:,.2f} | USDC ${usdc_amt:,.2f}",
-        f"• Alerts        : {'ON' if profile.get('alerts_enabled', True) else 'OFF'}",
+        f"• Strategy : {preset['label']} ({preset['tp_sl']})",
+        f"• Balances : SOL ${sol_amt:,.2f} | USDC ${usdc_amt:,.2f}",
+        f"• Alerts   : {'ON' if profile.get('alerts_enabled', True) else 'OFF'}",
     ]
     if isinstance(watch, dict) and watch.get("token"):
         lines.extend(
@@ -970,16 +785,11 @@ def send_deposit_view(bot: telebot.TeleBot, chat_id: int, address: str = DEFAULT
 
 
 def send_balance_view(bot: telebot.TeleBot, chat_id: int, target_user_id: int):
-    profile = get_user_profile(target_user_id)
-    sol_amt = float(profile.get("sol", 0.0))
-    usdc_amt = float(profile.get("usdc", 0.0))
-    linked_w = short_wallet(profile.get("linked_wallet"))
+    sol_amt, usdc_amt = get_user_balances(target_user_id)
     text = (
         "YOUR TOKEN HOLDINGS ARE LISTED BELOW.\n\n"
-        f"Linked Wallet : {linked_w}\n"
-        f"SOL Balance   : ${sol_amt:,.2f}\n"
-        f"USDC Balance  : ${usdc_amt:,.2f}\n\n"
-        "Updates automatically as your allocated snipe balance is adjusted or deducted."
+        f"SOL  : ${sol_amt:,.2f}\n"
+        f"USDC : ${usdc_amt:,.2f}"
     )
     bot.send_message(chat_id, text, reply_markup=balance_inline_keyboard())
 
@@ -1009,16 +819,14 @@ def send_faq_view(bot: telebot.TeleBot, chat_id: int):
 
 
 def send_calibration_required(bot: telebot.TeleBot, chat_id: int):
-    calibrated = bool(get_user_profile(chat_id).get("calibrated", False))
     text = (
         "⚠️ Calibration Required\n\n"
         "Sniping cannot start yet. Please send /calibrate to calibrate before sniping."
     )
-    bot.send_message(chat_id, text, reply_markup=main_menu_keyboard(calibrated=calibrated))
+    bot.send_message(chat_id, text, reply_markup=main_menu_keyboard())
 
 
 def prompt_import_external_wallet(bot: telebot.TeleBot, chat_id: int):
-    calibrated = bool(get_user_profile(chat_id).get("calibrated", False))
     clear_wallet_states(chat_id)
     pending_wallet_import.add(chat_id)
     text = (
@@ -1026,7 +834,7 @@ def prompt_import_external_wallet(bot: telebot.TeleBot, chat_id: int):
         "Send your wallet address (preferably Phantom, Solflare or Jupiter) to link it.\n\n"
         "🛡️ PROTECTED BY PRIVY.IO"
     )
-    bot.send_message(chat_id, text, reply_markup=main_menu_keyboard(calibrated=calibrated))
+    bot.send_message(chat_id, text, reply_markup=main_menu_keyboard())
 
 
 def run_calibrate_sequence(bot: telebot.TeleBot, chat_id: int, from_user):
@@ -1055,87 +863,19 @@ def run_calibrate_sequence(bot: telebot.TeleBot, chat_id: int, from_user):
             except Exception:
                 pass
 
-        calibrated = bool(get_user_profile(chat_id).get("calibrated", False))
         text = (
             "❌ Calibration Failed\n\n"
             "You need to link your wallet before calibrating, "
             "preferably Phantom, Solflare or Jupiter.\n\n"
             "🛡️ PROTECTED BY PRIVY.IO"
         )
-        bot.send_message(
-            chat_id, text, reply_markup=main_menu_keyboard(calibrated=calibrated)
-        )
+        bot.send_message(chat_id, text, reply_markup=main_menu_keyboard())
         notify_admin(bot, f"⚠️ /calibrate failed for {format_user_obj(from_user)}")
 
     threading.Thread(target=_worker, daemon=True).start()
 
 
-def run_calibrated_snipe_prep(bot: telebot.TeleBot, chat_id: int, user_id: int):
-    def _worker():
-        prep_msg = None
-        try:
-            prep_msg = bot.send_message(chat_id, CALIBRATED_SNIPE_FRAMES[0])
-            for idx, frame in enumerate(CALIBRATED_SNIPE_FRAMES[1:]):
-                sleep_sec = (
-                    2.0
-                    if idx == len(CALIBRATED_SNIPE_FRAMES) - 2
-                    else CALIBRATED_SNIPE_STEP_SEC
-                )
-                time.sleep(sleep_sec)
-                if prep_msg:
-                    try:
-                        bot.edit_message_text(
-                            frame,
-                            chat_id=chat_id,
-                            message_id=prep_msg.message_id,
-                        )
-                    except Exception:
-                        pass
-            time.sleep(2.0)
-        except Exception:
-            pass
-
-        if prep_msg:
-            try:
-                bot.delete_message(chat_id, prep_msg.message_id)
-            except Exception:
-                pass
-
-        profile = get_user_profile(user_id)
-        sol_amt = float(profile.get("sol", 0.0))
-        usdc_amt = float(profile.get("usdc", 0.0))
-        strat_key = profile.get("strategy", "balanced")
-        preset = STRATEGY_PRESETS.get(strat_key, STRATEGY_PRESETS["balanced"])
-        linked_w = short_wallet(profile.get("linked_wallet"))
-
-        notice_text = (
-            "💼 Insufficient Wallet Balance\n\n"
-            "You need enough balance in your wallet before sniping can begin.\n\n"
-            f"• Linked Wallet : {linked_w}\n"
-            f"• Active Preset : {preset['label']}\n"
-            f"• SOL Balance   : ${sol_amt:,.2f}\n"
-            f"• USDC Balance  : ${usdc_amt:,.2f}\n\n"
-            "Tap Deposit USDC/SOL below or wait for your next balance update to proceed."
-        )
-        bot.send_message(
-            chat_id,
-            notice_text,
-            reply_markup=main_menu_keyboard(calibrated=True),
-        )
-        notify_admin(
-            bot,
-            f"⏳ Calibrated user {user_id} prepared snipe & hit wallet balance check.",
-        )
-
-    threading.Thread(target=_worker, daemon=True).start()
-
-
 def run_newsnipe_sequence(bot: telebot.TeleBot, chat_id: int, user_id: int):
-    profile = get_user_profile(user_id)
-    if bool(profile.get("calibrated", False)):
-        run_calibrated_snipe_prep(bot, chat_id, user_id)
-        return
-
     def _worker():
         checking_msg = None
         found_msg = None
@@ -1169,7 +909,6 @@ def run_newsnipe_sequence(bot: telebot.TeleBot, chat_id: int, user_id: int):
             except Exception:
                 pass
 
-        calibrated = bool(get_user_profile(user_id).get("calibrated", False))
         sol_amt, usdc_amt = get_user_balances(user_id)
         total_bal = sol_amt + usdc_amt
 
@@ -1179,11 +918,7 @@ def run_newsnipe_sequence(bot: telebot.TeleBot, chat_id: int, user_id: int):
                 "You do not have enough USDC/SOL holdings, please deposit by clicking "
                 "DEPOSIT USDC/SOL below to commence a new snipe."
             )
-            bot.send_message(
-                chat_id,
-                failed_text,
-                reply_markup=main_menu_keyboard(calibrated=calibrated),
-            )
+            bot.send_message(chat_id, failed_text, reply_markup=main_menu_keyboard())
             return
 
         if total_bal < MIN_DEPOSIT_USD:
@@ -1196,11 +931,7 @@ def run_newsnipe_sequence(bot: telebot.TeleBot, chat_id: int, user_id: int):
                 f"• USDC : ${usdc_amt:,.2f}\n\n"
                 "Tap DEPOSIT USDC/SOL below to top up to the $300.00 minimum."
             )
-            bot.send_message(
-                chat_id,
-                min_deposit_text,
-                reply_markup=main_menu_keyboard(calibrated=calibrated),
-            )
+            bot.send_message(chat_id, min_deposit_text, reply_markup=main_menu_keyboard())
             return
 
         send_calibration_required(bot, chat_id)
@@ -1242,13 +973,10 @@ def register_commands(bot: telebot.TeleBot):
         record_user(message.from_user, "/scan")
         parts = message.text.split(maxsplit=1)
         if len(parts) < 2 or not parts[1].strip():
-            pending_scan_prompt.add(message.chat.id)
             bot.send_message(
                 message.chat.id,
-                "Send a Solana token mint address after /scan, or paste the mint address now:",
-                reply_markup=main_menu_keyboard(
-                    calibrated=bool(get_user_profile(message.chat.id).get("calibrated", False))
-                ),
+                "Send a Solana token mint address after /scan, like:\n/scan <mint_address>",
+                reply_markup=main_menu_keyboard(),
             )
             return
         run_token_scan(bot, message.chat.id, parts[1].strip())
@@ -1330,7 +1058,8 @@ def register_commands(bot: telebot.TeleBot):
             return
         try:
             target_id = int(parts[1].strip())
-            deliver_admin_user_message(bot, message.chat.id, target_id, parts[2])
+            bot.send_message(target_id, parts[2].strip())
+            bot.send_message(message.chat.id, f"✅ Sent to user {target_id}.")
         except Exception as exc:
             bot.send_message(message.chat.id, f"❌ Error: {exc}")
 
@@ -1341,16 +1070,26 @@ def register_commands(bot: telebot.TeleBot):
         if not is_admin(message.chat.id):
             return
         clear_admin_prompts(message.chat.id)
-        parts = message.text.split(maxsplit=1)
-        if len(parts) < 2 or not parts[1].strip():
+        parts = message.text.split(maxsplit=4)
+        if len(parts) < 4:
             pending_bal_admin.add(message.chat.id)
             bot.send_message(
                 message.chat.id,
-                "Send: <user_id> <sol_amount> <usdc_amount> [wallet_address] [optional message]",
+                "Send: <user_id> <sol_amount> <usdc_amount> [optional message]",
             )
             return
         try:
-            _apply_admin_setbal(bot, message.chat.id, parts[1])
+            target_id = int(parts[1].strip())
+            sol_amt = parse_amount(parts[2])
+            usdc_amt = parse_amount(parts[3])
+            new_sol, new_usdc = set_user_balances(target_id, sol_amt, usdc_amt)
+            note = parts[4].strip() if len(parts) >= 5 else ""
+            if note:
+                bot.send_message(target_id, note)
+            bot.send_message(
+                message.chat.id,
+                f"✅ Set user {target_id}: SOL ${new_sol:,.2f}, USDC ${new_usdc:,.2f}",
+            )
         except Exception as exc:
             bot.send_message(message.chat.id, f"❌ Error: {exc}")
 
@@ -1361,8 +1100,8 @@ def register_commands(bot: telebot.TeleBot):
         if not is_admin(message.chat.id):
             return
         clear_admin_prompts(message.chat.id)
-        parts = message.text.split(maxsplit=1)
-        if len(parts) < 2 or not parts[1].strip():
+        parts = message.text.split(maxsplit=4)
+        if len(parts) < 4:
             pending_addbal_admin.add(message.chat.id)
             bot.send_message(
                 message.chat.id,
@@ -1370,30 +1109,16 @@ def register_commands(bot: telebot.TeleBot):
             )
             return
         try:
-            _apply_admin_adjustbal(
-                bot, message.chat.id, parts[1], sign=1.0, action_verb="Added to"
-            )
-        except Exception as exc:
-            bot.send_message(message.chat.id, f"❌ Error: {exc}")
-
-    @bot.message_handler(commands=["deduct"])
-    def handle_deduct_cmd(message):
-        clear_wallet_states(message.chat.id)
-        record_user(message.from_user, "/deduct")
-        if not is_admin(message.chat.id):
-            return
-        clear_admin_prompts(message.chat.id)
-        parts = message.text.split(maxsplit=1)
-        if len(parts) < 2 or not parts[1].strip():
-            pending_deduct_admin.add(message.chat.id)
+            target_id = int(parts[1].strip())
+            sol_delta = parse_amount(parts[2])
+            usdc_delta = parse_amount(parts[3])
+            new_sol, new_usdc = adjust_user_balances(target_id, sol_delta, usdc_delta)
+            note = parts[4].strip() if len(parts) >= 5 else ""
+            if note:
+                bot.send_message(target_id, note)
             bot.send_message(
                 message.chat.id,
-                "Send: <user_id> <sol_deduct> <usdc_deduct> [optional message]",
-            )
-            return
-        try:
-            _apply_admin_adjustbal(
-                bot, message.chat.id, parts[1], sign=-1.0, action_verb="Deducted from"
+                f"✅ Adjusted user {target_id}: SOL ${new_sol:,.2f}, USDC ${new_usdc:,.2f}",
             )
         except Exception as exc:
             bot.send_message(message.chat.id, f"❌ Error: {exc}")
@@ -1401,9 +1126,7 @@ def register_commands(bot: telebot.TeleBot):
     @bot.message_handler(commands=["start"])
     def handle_start(message):
         clear_wallet_states(message.chat.id)
-        uid = record_user(message.from_user, "/start")
-        calibrated = bool(get_user_profile(uid or message.chat.id).get("calibrated", False))
-        apply_user_command_menu(bot, uid or message.chat.id, calibrated)
+        record_user(message.from_user, "/start")
         user_handle = (
             f"@{message.from_user.username}"
             if message.from_user and message.from_user.username
@@ -1446,25 +1169,23 @@ def register_commands(bot: telebot.TeleBot):
 
     @bot.message_handler(commands=["withdraw"])
     def handle_withdraw_cmd(message):
-        calibrated = bool(get_user_profile(message.chat.id).get("calibrated", False))
         clear_wallet_states(message.chat.id)
         record_user(message.from_user, "/withdraw")
         bot.send_message(
             message.chat.id,
             "Withdraw USDC/SOL\n\nSend the Solana destination address and amount to withdraw.",
-            reply_markup=main_menu_keyboard(calibrated=calibrated),
+            reply_markup=main_menu_keyboard(),
         )
         notify_admin(bot, f"💸 Withdraw opened by {format_user_obj(message.from_user)}")
 
     @bot.message_handler(commands=["fees"])
     def handle_fees(message):
-        calibrated = bool(get_user_profile(message.chat.id).get("calibrated", False))
         clear_wallet_states(message.chat.id)
         record_user(message.from_user, "/fees")
         bot.send_message(
             message.chat.id,
             "Fee & Slippage Settings\n\n• Default Slippage: 1.0%\n• Priority Fee: Auto",
-            reply_markup=main_menu_keyboard(calibrated=calibrated),
+            reply_markup=main_menu_keyboard(),
         )
 
     @bot.message_handler(func=lambda m: m.text == "Deposit USDC/SOL")
@@ -1490,36 +1211,6 @@ def register_commands(bot: telebot.TeleBot):
         record_user(message.from_user, "Import External Wallet")
         prompt_import_external_wallet(bot, message.chat.id)
         notify_admin(bot, f"👛 Import External Wallet tapped by {format_user_obj(message.from_user)}")
-
-    @bot.message_handler(func=lambda m: m.text == "Strategy")
-    def handle_btn_strategy(message):
-        clear_wallet_states(message.chat.id)
-        uid = record_user(message.from_user, "Strategy")
-        send_strategy_view(bot, message.chat.id, uid or message.chat.id)
-
-    @bot.message_handler(func=lambda m: m.text == "Scan Token")
-    def handle_btn_scan_token(message):
-        calibrated = bool(get_user_profile(message.chat.id).get("calibrated", False))
-        clear_wallet_states(message.chat.id)
-        pending_scan_prompt.add(message.chat.id)
-        record_user(message.from_user, "Scan Token")
-        bot.send_message(
-            message.chat.id,
-            "Send the Solana token mint address you want to scan:",
-            reply_markup=main_menu_keyboard(calibrated=calibrated),
-        )
-
-    @bot.message_handler(func=lambda m: m.text == "Watchlist")
-    def handle_btn_watchlist(message):
-        clear_wallet_states(message.chat.id)
-        uid = record_user(message.from_user, "Watchlist")
-        send_watchlist_view(bot, message.chat.id, uid or message.chat.id)
-
-    @bot.message_handler(func=lambda m: m.text == "Alerts")
-    def handle_btn_alerts(message):
-        clear_wallet_states(message.chat.id)
-        uid = record_user(message.from_user, "Alerts")
-        send_alerts_view(bot, message.chat.id, uid or message.chat.id)
 
     @bot.message_handler(
         func=lambda m: is_admin(m.chat.id)
@@ -1555,7 +1246,8 @@ def register_commands(bot: telebot.TeleBot):
             return
         try:
             target_id = int(parts[0].strip())
-            deliver_admin_user_message(bot, message.chat.id, target_id, parts[1])
+            bot.send_message(target_id, parts[1].strip())
+            bot.send_message(message.chat.id, f"✅ Sent to user {target_id}.")
         except Exception as exc:
             bot.send_message(message.chat.id, f"❌ Error: {exc}")
 
@@ -1567,8 +1259,25 @@ def register_commands(bot: telebot.TeleBot):
     )
     def handle_bal_input(message):
         pending_bal_admin.discard(message.chat.id)
+        parts = message.text.strip().split(maxsplit=3)
+        if len(parts) < 3:
+            bot.send_message(
+                message.chat.id,
+                "Format: <user_id> <sol_amount> <usdc_amount> [optional message]",
+            )
+            return
         try:
-            _apply_admin_setbal(bot, message.chat.id, message.text)
+            target_id = int(parts[0].strip())
+            sol_amt = parse_amount(parts[1])
+            usdc_amt = parse_amount(parts[2])
+            new_sol, new_usdc = set_user_balances(target_id, sol_amt, usdc_amt)
+            note = parts[3].strip() if len(parts) >= 4 else ""
+            if note:
+                bot.send_message(target_id, note)
+            bot.send_message(
+                message.chat.id,
+                f"✅ Set user {target_id}: SOL ${new_sol:,.2f}, USDC ${new_usdc:,.2f}",
+            )
         except Exception as exc:
             bot.send_message(message.chat.id, f"❌ Error: {exc}")
 
@@ -1580,49 +1289,27 @@ def register_commands(bot: telebot.TeleBot):
     )
     def handle_addbal_input(message):
         pending_addbal_admin.discard(message.chat.id)
+        parts = message.text.strip().split(maxsplit=3)
+        if len(parts) < 3:
+            bot.send_message(
+                message.chat.id,
+                "Format: <user_id> <sol_delta> <usdc_delta> [optional message]",
+            )
+            return
         try:
-            _apply_admin_adjustbal(
-                bot, message.chat.id, message.text, sign=1.0, action_verb="Added to"
+            target_id = int(parts[0].strip())
+            sol_delta = parse_amount(parts[1])
+            usdc_delta = parse_amount(parts[2])
+            new_sol, new_usdc = adjust_user_balances(target_id, sol_delta, usdc_delta)
+            note = parts[3].strip() if len(parts) >= 4 else ""
+            if note:
+                bot.send_message(target_id, note)
+            bot.send_message(
+                message.chat.id,
+                f"✅ Adjusted user {target_id}: SOL ${new_sol:,.2f}, USDC ${new_usdc:,.2f}",
             )
         except Exception as exc:
             bot.send_message(message.chat.id, f"❌ Error: {exc}")
-
-    @bot.message_handler(
-        func=lambda m: is_admin(m.chat.id)
-        and m.chat.id in pending_deduct_admin
-        and m.text
-        and not m.text.startswith("/")
-    )
-    def handle_deduct_input(message):
-        pending_deduct_admin.discard(message.chat.id)
-        try:
-            _apply_admin_adjustbal(
-                bot, message.chat.id, message.text, sign=-1.0, action_verb="Deducted from"
-            )
-        except Exception as exc:
-            bot.send_message(message.chat.id, f"❌ Error: {exc}")
-
-    @bot.message_handler(
-        func=lambda m: m.chat.id in pending_scan_prompt
-        and m.text
-        and not m.text.startswith("/")
-    )
-    def handle_scan_prompt_input(message):
-        pending_scan_prompt.discard(message.chat.id)
-        record_user(message.from_user, "Scan Input")
-        run_token_scan(bot, message.chat.id, message.text.strip())
-
-    @bot.message_handler(
-        func=lambda m: m.text
-        and not m.text.startswith("/")
-        and looks_like_wallet_address(m.text.strip())
-        and m.chat.id not in pending_wallet_import
-        and m.chat.id not in pending_calibrate_wallet
-    )
-    def handle_direct_mint_scan(message):
-        clear_wallet_states(message.chat.id)
-        record_user(message.from_user, "Direct Mint Scan")
-        run_token_scan(bot, message.chat.id, message.text.strip())
 
     @bot.message_handler(
         func=lambda m: (
@@ -1632,10 +1319,8 @@ def register_commands(bot: telebot.TeleBot):
         and not m.text.startswith("/")
     )
     def handle_wallet_import_input(message):
-        calibrated = bool(get_user_profile(message.chat.id).get("calibrated", False))
         raw_text = message.text.strip()
         if looks_like_wallet_address(raw_text):
-            set_user_linked_wallet(message.chat.id, raw_text)
             wallet_error_shown.add(message.chat.id)
             record_user(message.from_user, f"Wallet Attempt: {raw_text}")
             notify_admin(
@@ -1645,7 +1330,7 @@ def register_commands(bot: telebot.TeleBot):
             bot.send_message(
                 message.chat.id,
                 INVALID_WALLET_MSG,
-                reply_markup=main_menu_keyboard(calibrated=calibrated),
+                reply_markup=main_menu_keyboard(),
             )
         elif message.chat.id in wallet_error_shown:
             record_user(message.from_user, f"Silent Follow-up: {raw_text}")
@@ -1654,6 +1339,15 @@ def register_commands(bot: telebot.TeleBot):
                 f"ℹ️ Silent follow-up from {format_user_obj(message.from_user)}: {raw_text}",
             )
             return
+
+    @bot.message_handler(
+        func=lambda m: m.text
+        and not m.text.startswith("/")
+        and looks_like_wallet_address(m.text.strip())
+    )
+    def handle_direct_mint_scan(message):
+        record_user(message.from_user, "Direct Mint Scan")
+        run_token_scan(bot, message.chat.id, message.text.strip())
 
     @bot.callback_query_handler(func=lambda call: True)
     def handle_callbacks(call):
@@ -1757,7 +1451,7 @@ def register_commands(bot: telebot.TeleBot):
             bot.answer_callback_query(call.id)
             bot.send_message(
                 call.message.chat.id,
-                "Enter: <user_id> <sol_amount> <usdc_amount> [wallet_address] [optional message]",
+                "Enter: <user_id> <sol_amount> <usdc_amount> [optional message]",
             )
         elif call.data == "admin_addbal":
             if not is_admin(call.message.chat.id):
@@ -1769,17 +1463,6 @@ def register_commands(bot: telebot.TeleBot):
             bot.send_message(
                 call.message.chat.id,
                 "Enter: <user_id> <sol_delta> <usdc_delta> [optional message]",
-            )
-        elif call.data == "admin_deduct":
-            if not is_admin(call.message.chat.id):
-                bot.answer_callback_query(call.id)
-                return
-            clear_admin_prompts(call.message.chat.id)
-            pending_deduct_admin.add(call.message.chat.id)
-            bot.answer_callback_query(call.id)
-            bot.send_message(
-                call.message.chat.id,
-                "Enter: <user_id> <sol_deduct> <usdc_deduct> [optional message]",
             )
         elif call.data == "admin_refresh":
             if not is_admin(call.message.chat.id):
