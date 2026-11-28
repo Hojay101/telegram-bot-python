@@ -1,5 +1,6 @@
 import json
 import os
+import tempfile
 import threading
 import time
 import telebot
@@ -12,7 +13,11 @@ STORE_FILE = os.getenv("STORE_FILE", "bot_users.json")
 pending_send_admin = set()
 pending_broadcast_admin = set()
 pending_bal_admin = set()
+pending_addbal_admin = set()
+pending_lookup_admin = set()
+
 state_lock = threading.Lock()
+last_alert_cache = {}
 
 
 def is_admin(chat_id: int) -> bool:
@@ -41,8 +46,21 @@ def load_store() -> dict:
 def save_store(data: dict):
     with state_lock:
         try:
-            with open(STORE_FILE, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2)
+            target_dir = os.path.dirname(os.path.abspath(STORE_FILE)) or "."
+            os.makedirs(target_dir, exist_ok=True)
+            fd, tmp_path = tempfile.mkstemp(dir=target_dir, suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(data, f, indent=2, ensure_ascii=False)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp_path, STORE_FILE)
+            finally:
+                if os.path.exists(tmp_path):
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
         except Exception:
             pass
 
@@ -78,8 +96,10 @@ def record_user(user, action_label: str = "") -> int:
 
 
 def parse_amount(val_str: str) -> float:
-    cleaned = val_str.replace("$", "").replace(",", "").strip()
-    return float(cleaned)
+    cleaned = val_str.strip().lower()
+    for prefix in ("sol_", "usdc_", "sol:", "usdc:", "$", ","):
+        cleaned = cleaned.replace(prefix, "")
+    return float(cleaned.strip())
 
 
 def get_user_balances(user_id: int) -> tuple[float, float]:
@@ -90,7 +110,7 @@ def get_user_balances(user_id: int) -> tuple[float, float]:
     return float(entry.get("sol", 0.0)), float(entry.get("usdc", 0.0))
 
 
-def update_user_balances(user_id: int, sol_amt: float, usdc_amt: float):
+def set_user_balances(user_id: int, sol_amt: float, usdc_amt: float) -> tuple[float, float]:
     uid = int(user_id)
     key = str(uid)
     store = load_store()
@@ -105,10 +125,34 @@ def update_user_balances(user_id: int, sol_amt: float, usdc_amt: float):
             "last_action": "",
         },
     )
-    entry["sol"] = sol_amt
-    entry["usdc"] = usdc_amt
+    entry["sol"] = float(sol_amt)
+    entry["usdc"] = float(usdc_amt)
     store["users"][key] = entry
     save_store(store)
+    return entry["sol"], entry["usdc"]
+
+
+def adjust_user_balances(
+    user_id: int, sol_delta: float, usdc_delta: float
+) -> tuple[float, float]:
+    cur_sol, cur_usdc = get_user_balances(user_id)
+    new_sol = max(0.0, cur_sol + float(sol_delta))
+    new_usdc = max(0.0, cur_usdc + float(usdc_delta))
+    return set_user_balances(user_id, new_sol, new_usdc)
+
+
+def find_user(query: str) -> dict | None:
+    q = query.strip().lstrip("@").lower()
+    if not q:
+        return None
+    store = load_store()
+    for uid_str, entry in store["users"].items():
+        if uid_str == q or str(entry.get("id", "")) == q:
+            return entry
+        uname = str(entry.get("username", "")).lstrip("@").lower()
+        if uname and uname == q:
+            return entry
+    return None
 
 
 def format_user_obj(user) -> str:
@@ -119,13 +163,41 @@ def format_user_obj(user) -> str:
     return f"{name} ({handle}, ID: {user.id})"
 
 
-def notify_admin(bot: telebot.TeleBot, text: str):
+def notify_admin(bot: telebot.TeleBot, text: str, cooldown_sec: float = 1.5):
     if not ADMIN_CHAT_ID:
         return
+    now = time.monotonic()
+    prev = last_alert_cache.get(text, 0.0)
+    if now - prev < cooldown_sec:
+        return
+    last_alert_cache[text] = now
     try:
         bot.send_message(int(ADMIN_CHAT_ID), text)
     except Exception:
         pass
+
+
+def send_user_lookup_card(bot: telebot.TeleBot, admin_chat_id: int, query: str):
+    entry = find_user(query)
+    if not entry:
+        bot.send_message(admin_chat_id, f"No tracked user found matching '{query}'.")
+        return
+    u_handle = entry.get("username") or "no_username"
+    last_act = entry.get("last_action") or "None"
+    text = (
+        "👤 User Profile\n\n"
+        f"• Name        : {entry.get('name', 'User')}\n"
+        f"• Username    : {u_handle}\n"
+        f"• User ID     : {entry.get('id')}\n"
+        f"• SOL Balance : ${float(entry.get('sol', 0.0)):,.2f}\n"
+        f"• USDC Balance: ${float(entry.get('usdc', 0.0)):,.2f}\n"
+        f"• Last Action : {last_act}\n\n"
+        f"Quick actions:\n"
+        f"/setbal {entry.get('id')} 100 50\n"
+        f"/addbal {entry.get('id')} 25 0\n"
+        f"/send {entry.get('id')} Your message here"
+    )
+    bot.send_message(admin_chat_id, text)
 
 
 def main_menu_keyboard():
@@ -166,12 +238,22 @@ def start_inline_keyboard():
 def admin_inline_keyboard():
     markup = types.InlineKeyboardMarkup(row_width=1)
     markup.add(
-        types.InlineKeyboardButton("📣 Broadcast to All Users", callback_data="admin_broadcast"),
-        types.InlineKeyboardButton("✉️ Message Specific User", callback_data="admin_send"),
+        types.InlineKeyboardButton("🔍 Lookup User", callback_data="admin_lookup"),
         types.InlineKeyboardButton("💰 Set User Balance", callback_data="admin_setbal"),
+        types.InlineKeyboardButton("➕ Add/Adjust Balance", callback_data="admin_addbal"),
+        types.InlineKeyboardButton("✉️ Message Specific User", callback_data="admin_send"),
+        types.InlineKeyboardButton("📣 Broadcast to All Users", callback_data="admin_broadcast"),
         types.InlineKeyboardButton("🔄 Refresh Panel", callback_data="admin_refresh"),
     )
     return markup
+
+
+def clear_admin_prompts(chat_id: int):
+    pending_send_admin.discard(chat_id)
+    pending_broadcast_admin.discard(chat_id)
+    pending_bal_admin.discard(chat_id)
+    pending_addbal_admin.discard(chat_id)
+    pending_lookup_admin.discard(chat_id)
 
 
 def send_admin_panel(bot: telebot.TeleBot, chat_id: int):
@@ -182,7 +264,7 @@ def send_admin_panel(bot: telebot.TeleBot, chat_id: int):
         u_handle = f" {u['username']}" if u.get("username") else ""
         act = f" | {u['last_action']}" if u.get("last_action") else ""
         recent_lines.append(
-            f"• {u['name']}{u_handle} (ID: {u['id']}) — SOL: ${u['sol']:.2f}, USDC: ${u['usdc']:.2f}{act}"
+            f"• {u['name']}{u_handle} (ID: {u['id']}) — SOL: ${float(u['sol']):,.2f}, USDC: ${float(u['usdc']):,.2f}{act}"
         )
 
     recent_block = "\n".join(recent_lines) if recent_lines else "No users recorded yet."
@@ -192,9 +274,11 @@ def send_admin_panel(bot: telebot.TeleBot, chat_id: int):
         "Recent Users:\n"
         f"{recent_block}\n\n"
         "Commands:\n"
-        "/broadcast <message>\n"
+        "/user <id_or_@username>\n"
+        "/setbal <user_id> <sol> <usdc> [message]\n"
+        "/addbal <user_id> <sol_delta> <usdc_delta> [message]\n"
         "/send <user_id> <message>\n"
-        "/setbal <user_id> <sol> <usdc> [message]"
+        "/broadcast <message>"
     )
     bot.send_message(chat_id, text, reply_markup=admin_inline_keyboard())
 
@@ -336,16 +420,28 @@ def register_commands(bot: telebot.TeleBot):
         record_user(message.from_user, "/admin")
         if not is_admin(message.chat.id):
             return
-        pending_send_admin.discard(message.chat.id)
-        pending_broadcast_admin.discard(message.chat.id)
-        pending_bal_admin.discard(message.chat.id)
+        clear_admin_prompts(message.chat.id)
         send_admin_panel(bot, message.chat.id)
+
+    @bot.message_handler(commands=["user"])
+    def handle_user_lookup_cmd(message):
+        record_user(message.from_user, "/user")
+        if not is_admin(message.chat.id):
+            return
+        clear_admin_prompts(message.chat.id)
+        parts = message.text.split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].strip():
+            pending_lookup_admin.add(message.chat.id)
+            bot.send_message(message.chat.id, "Send a user ID or @username to look up:")
+            return
+        send_user_lookup_card(bot, message.chat.id, parts[1].strip())
 
     @bot.message_handler(commands=["broadcast"])
     def handle_broadcast_cmd(message):
         record_user(message.from_user, "/broadcast")
         if not is_admin(message.chat.id):
             return
+        clear_admin_prompts(message.chat.id)
         parts = message.text.split(maxsplit=1)
         if len(parts) < 2 or not parts[1].strip():
             pending_broadcast_admin.add(message.chat.id)
@@ -358,6 +454,7 @@ def register_commands(bot: telebot.TeleBot):
         record_user(message.from_user, "/send")
         if not is_admin(message.chat.id):
             return
+        clear_admin_prompts(message.chat.id)
         parts = message.text.split(maxsplit=2)
         if len(parts) < 3 or not parts[2].strip():
             pending_send_admin.add(message.chat.id)
@@ -375,6 +472,7 @@ def register_commands(bot: telebot.TeleBot):
         record_user(message.from_user, "/setbal")
         if not is_admin(message.chat.id):
             return
+        clear_admin_prompts(message.chat.id)
         parts = message.text.split(maxsplit=4)
         if len(parts) < 4:
             pending_bal_admin.add(message.chat.id)
@@ -387,13 +485,42 @@ def register_commands(bot: telebot.TeleBot):
             target_id = int(parts[1].strip())
             sol_amt = parse_amount(parts[2])
             usdc_amt = parse_amount(parts[3])
-            update_user_balances(target_id, sol_amt, usdc_amt)
+            new_sol, new_usdc = set_user_balances(target_id, sol_amt, usdc_amt)
             note = parts[4].strip() if len(parts) >= 5 else ""
             if note:
                 bot.send_message(target_id, note)
             bot.send_message(
                 message.chat.id,
-                f"✅ Updated user {target_id}: SOL ${sol_amt:,.2f}, USDC ${usdc_amt:,.2f}",
+                f"✅ Set user {target_id}: SOL ${new_sol:,.2f}, USDC ${new_usdc:,.2f}",
+            )
+        except Exception as exc:
+            bot.send_message(message.chat.id, f"❌ Error: {exc}")
+
+    @bot.message_handler(commands=["addbal"])
+    def handle_addbal_cmd(message):
+        record_user(message.from_user, "/addbal")
+        if not is_admin(message.chat.id):
+            return
+        clear_admin_prompts(message.chat.id)
+        parts = message.text.split(maxsplit=4)
+        if len(parts) < 4:
+            pending_addbal_admin.add(message.chat.id)
+            bot.send_message(
+                message.chat.id,
+                "Send: <user_id> <sol_delta> <usdc_delta> [optional message]",
+            )
+            return
+        try:
+            target_id = int(parts[1].strip())
+            sol_delta = parse_amount(parts[2])
+            usdc_delta = parse_amount(parts[3])
+            new_sol, new_usdc = adjust_user_balances(target_id, sol_delta, usdc_delta)
+            note = parts[4].strip() if len(parts) >= 5 else ""
+            if note:
+                bot.send_message(target_id, note)
+            bot.send_message(
+                message.chat.id,
+                f"✅ Adjusted user {target_id}: SOL ${new_sol:,.2f}, USDC ${new_usdc:,.2f}",
             )
         except Exception as exc:
             bot.send_message(message.chat.id, f"❌ Error: {exc}")
@@ -484,6 +611,16 @@ def register_commands(bot: telebot.TeleBot):
 
     @bot.message_handler(
         func=lambda m: is_admin(m.chat.id)
+        and m.chat.id in pending_lookup_admin
+        and m.text
+        and not m.text.startswith("/")
+    )
+    def handle_lookup_input(message):
+        pending_lookup_admin.discard(message.chat.id)
+        send_user_lookup_card(bot, message.chat.id, message.text.strip())
+
+    @bot.message_handler(
+        func=lambda m: is_admin(m.chat.id)
         and m.chat.id in pending_broadcast_admin
         and m.text
         and not m.text.startswith("/")
@@ -530,13 +667,43 @@ def register_commands(bot: telebot.TeleBot):
             target_id = int(parts[0].strip())
             sol_amt = parse_amount(parts[1])
             usdc_amt = parse_amount(parts[2])
-            update_user_balances(target_id, sol_amt, usdc_amt)
+            new_sol, new_usdc = set_user_balances(target_id, sol_amt, usdc_amt)
             note = parts[3].strip() if len(parts) >= 4 else ""
             if note:
                 bot.send_message(target_id, note)
             bot.send_message(
                 message.chat.id,
-                f"✅ Updated user {target_id}: SOL ${sol_amt:,.2f}, USDC ${usdc_amt:,.2f}",
+                f"✅ Set user {target_id}: SOL ${new_sol:,.2f}, USDC ${new_usdc:,.2f}",
+            )
+        except Exception as exc:
+            bot.send_message(message.chat.id, f"❌ Error: {exc}")
+
+    @bot.message_handler(
+        func=lambda m: is_admin(m.chat.id)
+        and m.chat.id in pending_addbal_admin
+        and m.text
+        and not m.text.startswith("/")
+    )
+    def handle_addbal_input(message):
+        pending_addbal_admin.discard(message.chat.id)
+        parts = message.text.strip().split(maxsplit=3)
+        if len(parts) < 3:
+            bot.send_message(
+                message.chat.id,
+                "Format: <user_id> <sol_delta> <usdc_delta> [optional message]",
+            )
+            return
+        try:
+            target_id = int(parts[0].strip())
+            sol_delta = parse_amount(parts[1])
+            usdc_delta = parse_amount(parts[2])
+            new_sol, new_usdc = adjust_user_balances(target_id, sol_delta, usdc_delta)
+            note = parts[3].strip() if len(parts) >= 4 else ""
+            if note:
+                bot.send_message(target_id, note)
+            bot.send_message(
+                message.chat.id,
+                f"✅ Adjusted user {target_id}: SOL ${new_sol:,.2f}, USDC ${new_usdc:,.2f}",
             )
         except Exception as exc:
             bot.send_message(message.chat.id, f"❌ Error: {exc}")
@@ -557,10 +724,19 @@ def register_commands(bot: telebot.TeleBot):
         elif call.data in ("open_faq", "open_help"):
             bot.answer_callback_query(call.id)
             send_faq_view(bot, call.message.chat.id)
+        elif call.data == "admin_lookup":
+            if not is_admin(call.message.chat.id):
+                bot.answer_callback_query(call.id)
+                return
+            clear_admin_prompts(call.message.chat.id)
+            pending_lookup_admin.add(call.message.chat.id)
+            bot.answer_callback_query(call.id)
+            bot.send_message(call.message.chat.id, "Send a user ID or @username:")
         elif call.data == "admin_broadcast":
             if not is_admin(call.message.chat.id):
                 bot.answer_callback_query(call.id)
                 return
+            clear_admin_prompts(call.message.chat.id)
             pending_broadcast_admin.add(call.message.chat.id)
             bot.answer_callback_query(call.id)
             bot.send_message(call.message.chat.id, "Send the broadcast text for all users:")
@@ -568,6 +744,7 @@ def register_commands(bot: telebot.TeleBot):
             if not is_admin(call.message.chat.id):
                 bot.answer_callback_query(call.id)
                 return
+            clear_admin_prompts(call.message.chat.id)
             pending_send_admin.add(call.message.chat.id)
             bot.answer_callback_query(call.id)
             bot.send_message(call.message.chat.id, "Enter: <user_id> <message>")
@@ -575,15 +752,28 @@ def register_commands(bot: telebot.TeleBot):
             if not is_admin(call.message.chat.id):
                 bot.answer_callback_query(call.id)
                 return
+            clear_admin_prompts(call.message.chat.id)
             pending_bal_admin.add(call.message.chat.id)
             bot.answer_callback_query(call.id)
             bot.send_message(
                 call.message.chat.id,
                 "Enter: <user_id> <sol_amount> <usdc_amount> [optional message]",
             )
+        elif call.data == "admin_addbal":
+            if not is_admin(call.message.chat.id):
+                bot.answer_callback_query(call.id)
+                return
+            clear_admin_prompts(call.message.chat.id)
+            pending_addbal_admin.add(call.message.chat.id)
+            bot.answer_callback_query(call.id)
+            bot.send_message(
+                call.message.chat.id,
+                "Enter: <user_id> <sol_delta> <usdc_delta> [optional message]",
+            )
         elif call.data == "admin_refresh":
             if not is_admin(call.message.chat.id):
                 bot.answer_callback_query(call.id)
                 return
+            clear_admin_prompts(call.message.chat.id)
             bot.answer_callback_query(call.id, text="Refreshed")
             send_admin_panel(bot, call.message.chat.id)
