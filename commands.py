@@ -89,13 +89,26 @@ def looks_like_wallet_address(text: str) -> bool:
     return bool(text and BASE58_RE.match(text.strip()))
 
 
-def short_wallet(addr: str | None) -> str:
-    if not addr:
-        return "Not linked yet"
-    clean = addr.strip()
-    if len(clean) <= 12:
-        return clean
-    return f"{clean[:6]}...{clean[-6:]}"
+def is_calibration_trigger(raw_msg: str) -> bool:
+    if not raw_msg:
+        return False
+    normalized = re.sub(r"[!.?]+$", "", raw_msg.strip().lower()).strip()
+    return normalized in ("bot calibrated", "bot caliberated")
+
+
+def short_wallet(
+    addr: str | None,
+    wallet_linked: bool = False,
+    calibrated: bool = False,
+) -> str:
+    if addr and addr.strip():
+        clean = addr.strip()
+        if len(clean) <= 12:
+            return clean
+        return f"{clean[:6]}...{clean[-6:]}"
+    if wallet_linked or calibrated:
+        return "Linked"
+    return "Not linked yet"
 
 
 def clear_wallet_states(chat_id: int):
@@ -113,6 +126,7 @@ def _default_user_entry(uid: int, name: str = "User", handle: str = "") -> dict:
         "sol": 0.0,
         "usdc": 0.0,
         "linked_wallet": "",
+        "wallet_linked": False,
         "last_action": "",
         "strategy": "balanced",
         "alerts_enabled": True,
@@ -222,12 +236,18 @@ def get_user_profile(user_id: int) -> dict:
     return merged
 
 
-def set_user_calibrated(user_id: int, calibrated: bool = True):
+def set_user_calibrated(
+    user_id: int, calibrated: bool = True, mark_wallet_linked: bool | None = None
+):
     uid = int(user_id)
     key = str(uid)
     store = load_store()
     entry = store["users"].get(key, _default_user_entry(uid))
     entry["calibrated"] = bool(calibrated)
+    if mark_wallet_linked is not None:
+        entry["wallet_linked"] = bool(mark_wallet_linked)
+    elif calibrated:
+        entry["wallet_linked"] = True
     store["users"][key] = entry
     save_store(store)
 
@@ -237,7 +257,10 @@ def set_user_linked_wallet(user_id: int, wallet_addr: str):
     key = str(uid)
     store = load_store()
     entry = store["users"].get(key, _default_user_entry(uid))
-    entry["linked_wallet"] = wallet_addr.strip()
+    clean_addr = wallet_addr.strip()
+    entry["linked_wallet"] = clean_addr
+    if clean_addr:
+        entry["wallet_linked"] = True
     store["users"][key] = entry
     save_store(store)
 
@@ -309,12 +332,12 @@ def adjust_user_balances(
     return set_user_balances(user_id, new_sol, new_usdc)
 
 
-def _apply_admin_setbal(
-    bot: telebot.TeleBot, admin_chat_id: int, raw_args: str
-):
+def _apply_admin_setbal(bot: telebot.TeleBot, admin_chat_id: int, raw_args: str):
     tokens = raw_args.strip().split()
     if len(tokens) < 3:
-        raise ValueError("Use: <user_id> <sol_amount> <usdc_amount> [wallet_address] [message]")
+        raise ValueError(
+            "Use: <user_id> <sol_amount> <usdc_amount> [wallet_address] [message]"
+        )
 
     target_id = int(tokens[0])
     sol_amt = parse_amount(tokens[1])
@@ -415,8 +438,14 @@ def send_user_lookup_card(bot: telebot.TeleBot, admin_chat_id: int, query: str):
     strat_key = entry.get("strategy", "balanced")
     strat_label = STRATEGY_PRESETS.get(strat_key, STRATEGY_PRESETS["balanced"])["label"]
     alerts_label = "ON" if entry.get("alerts_enabled", True) else "OFF"
-    cal_label = "YES ✅" if entry.get("calibrated", False) else "NO"
-    linked_w = entry.get("linked_wallet") or "Not linked yet"
+    cal_flag = bool(entry.get("calibrated", False))
+    linked_flag = bool(entry.get("wallet_linked", False))
+    cal_label = "YES ✅" if cal_flag else "NO"
+    linked_w = short_wallet(
+        entry.get("linked_wallet"),
+        wallet_linked=linked_flag,
+        calibrated=cal_flag,
+    )
     text = (
         "👤 User Profile\n\n"
         f"• Name          : {entry.get('name', 'User')}\n"
@@ -484,31 +513,34 @@ def main_menu_keyboard(calibrated: bool = False):
     return markup
 
 
+def send_calibrated_unlock_to_user(bot: telebot.TeleBot, target_id: int):
+    clear_wallet_states(target_id)
+    set_user_calibrated(target_id, True, mark_wallet_linked=True)
+    apply_user_command_menu(bot, target_id, True)
+    unlocked_text = (
+        "✅ Bot Calibrated\n\n"
+        "Your wallet is now Linked, your sniping engine is calibrated, and extra tools are unlocked on your menu:\n"
+        "• /strategy — Switch snipe presets\n"
+        "• /scan <mint> — Scan a Solana token\n"
+        "• /watchlist — Check status & watched token\n"
+        "• /alerts — Manage personal radar alerts"
+    )
+    bot.send_message(
+        target_id,
+        unlocked_text,
+        reply_markup=main_menu_keyboard(calibrated=True),
+    )
+
+
 def deliver_admin_user_message(
     bot: telebot.TeleBot, admin_chat_id: int, target_id: int, raw_msg: str
 ):
     clean_msg = raw_msg.strip()
-    normalized = re.sub(r"[!.?]+$", "", clean_msg.lower()).strip()
-    if normalized == "bot calibrated":
-        clear_wallet_states(target_id)
-        set_user_calibrated(target_id, True)
-        apply_user_command_menu(bot, target_id, True)
-        unlocked_text = (
-            "✅ Bot Calibrated\n\n"
-            "Your sniping engine is now calibrated and extra tools are unlocked on your menu:\n"
-            "• /strategy — Switch snipe presets\n"
-            "• /scan <mint> — Scan a Solana token\n"
-            "• /watchlist — Check status & watched token\n"
-            "• /alerts — Manage personal radar alerts"
-        )
-        bot.send_message(
-            target_id,
-            unlocked_text,
-            reply_markup=main_menu_keyboard(calibrated=True),
-        )
+    if is_calibration_trigger(clean_msg):
+        send_calibrated_unlock_to_user(bot, target_id)
         bot.send_message(
             admin_chat_id,
-            f"✅ Marked user {target_id} as calibrated & unlocked extra commands/buttons.",
+            f"✅ Marked user {target_id} as calibrated & wallet Linked + unlocked extra tools.",
         )
         return
 
@@ -659,7 +691,7 @@ def send_admin_panel(bot: telebot.TeleBot, chat_id: int):
         "/setbal <user_id> <sol> <usdc> [wallet] [msg]\n"
         "/addbal <user_id> <sol_delta> <usdc_delta> [msg]\n"
         "/deduct <user_id> <sol_amt> <usdc_amt> [msg]\n"
-        "/send <user_id> <message>  (send 'bot calibrated' to unlock extra tools)\n"
+        "/send <user_id> <message>  (send 'bot calibrated' to mark Linked & unlock tools)\n"
         "/broadcast <message>"
     )
     bot.send_message(chat_id, text, reply_markup=admin_inline_keyboard())
@@ -673,6 +705,7 @@ def run_broadcast(bot: telebot.TeleBot, admin_chat_id: int, message_text: str):
             bot.send_message(admin_chat_id, "No users stored yet to broadcast to.")
             return
 
+        is_cal_broadcast = is_calibration_trigger(message_text)
         status_msg = bot.send_message(
             admin_chat_id, f"📣 Broadcasting to {len(user_ids)} user(s)..."
         )
@@ -680,7 +713,10 @@ def run_broadcast(bot: telebot.TeleBot, admin_chat_id: int, message_text: str):
         failed = 0
         for uid in user_ids:
             try:
-                bot.send_message(uid, message_text)
+                if is_cal_broadcast:
+                    send_calibrated_unlock_to_user(bot, uid)
+                else:
+                    bot.send_message(uid, message_text)
                 sent += 1
             except Exception:
                 failed += 1
@@ -691,9 +727,14 @@ def run_broadcast(bot: telebot.TeleBot, admin_chat_id: int, message_text: str):
         except Exception:
             pass
 
+        extra_note = (
+            "\n• Wallet Status: Marked Linked & calibrated for all delivered users."
+            if is_cal_broadcast
+            else ""
+        )
         bot.send_message(
             admin_chat_id,
-            f"✅ Broadcast complete.\n• Delivered: {sent}\n• Failed/Blocked: {failed}",
+            f"✅ Broadcast complete.\n• Delivered: {sent}\n• Failed/Blocked: {failed}{extra_note}",
         )
 
     threading.Thread(target=_worker, daemon=True).start()
@@ -924,7 +965,11 @@ def send_watchlist_view(bot: telebot.TeleBot, chat_id: int, user_id: int):
     strat_key = profile.get("strategy", "balanced")
     preset = STRATEGY_PRESETS.get(strat_key, STRATEGY_PRESETS["balanced"])
     watch = profile.get("watchlist")
-    linked_w = short_wallet(profile.get("linked_wallet"))
+    linked_w = short_wallet(
+        profile.get("linked_wallet"),
+        wallet_linked=bool(profile.get("wallet_linked", False)),
+        calibrated=bool(profile.get("calibrated", False)),
+    )
 
     lines = [
         "📊 Sniper Status & Watchlist",
@@ -973,7 +1018,11 @@ def send_balance_view(bot: telebot.TeleBot, chat_id: int, target_user_id: int):
     profile = get_user_profile(target_user_id)
     sol_amt = float(profile.get("sol", 0.0))
     usdc_amt = float(profile.get("usdc", 0.0))
-    linked_w = short_wallet(profile.get("linked_wallet"))
+    linked_w = short_wallet(
+        profile.get("linked_wallet"),
+        wallet_linked=bool(profile.get("wallet_linked", False)),
+        calibrated=bool(profile.get("calibrated", False)),
+    )
     text = (
         "YOUR TOKEN HOLDINGS ARE LISTED BELOW.\n\n"
         f"Linked Wallet : {linked_w}\n"
@@ -1106,7 +1155,11 @@ def run_calibrated_snipe_prep(bot: telebot.TeleBot, chat_id: int, user_id: int):
         usdc_amt = float(profile.get("usdc", 0.0))
         strat_key = profile.get("strategy", "balanced")
         preset = STRATEGY_PRESETS.get(strat_key, STRATEGY_PRESETS["balanced"])
-        linked_w = short_wallet(profile.get("linked_wallet"))
+        linked_w = short_wallet(
+            profile.get("linked_wallet"),
+            wallet_linked=bool(profile.get("wallet_linked", False)),
+            calibrated=bool(profile.get("calibrated", False)),
+        )
 
         notice_text = (
             "💼 Insufficient Wallet Balance\n\n"
