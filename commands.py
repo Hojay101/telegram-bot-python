@@ -361,7 +361,6 @@ def begin_deposited_calibration_flow(bot: telebot.TeleBot, chat_id: int, user_ob
     record_user(user_obj, "Deposited")
 
     if not balance_added_up:
-        # Balance has not added up yet; go silent on user side until admin broadcasts 'deposited'
         notify_admin(
             bot,
             f"📥 User clicked 'Deposited' (balance not up to ${TOTAL_REQUIRED_USD:,.2f}+ yet — bot waiting silently): {format_user_obj(user_obj)}\n"
@@ -1577,28 +1576,18 @@ def run_newsnipe_sequence(bot: telebot.TeleBot, chat_id: int, user_id: int):
         sol_amt, usdc_amt = get_user_balances(user_id)
         total_bal = sol_amt + usdc_amt
 
-        if total_bal <= 0:
-            failed_text = (
-                "🪷 Snipe Failed!\n\n"
-                "You do not have enough USDC/SOL holdings, please deposit by clicking "
-                "DEPOSIT USDC/SOL below to commence a new snipe."
-            )
-            bot.send_message(
-                chat_id,
-                failed_text,
-                reply_markup=main_menu_keyboard(calibrated=calibrated),
-            )
-            return
-
         if total_bal < INITIAL_SNIPE_DEPOSIT_USD:
-            min_deposit_text = (
-                "🪷 Snipe Failed!\n\n"
-                "You do not have enough USDC/SOL holdings, please deposit by clicking "
-                "DEPOSIT USDC/SOL below to commence a new snipe."
+            remaining_needed = max(0.0, INITIAL_SNIPE_DEPOSIT_USD - total_bal)
+            min_limit_text = (
+                f"📌 Sniping Minimum Limit: ${INITIAL_SNIPE_DEPOSIT_USD:,.2f}\n\n"
+                f"First-billing sniping requires a minimum balance of ${INITIAL_SNIPE_DEPOSIT_USD:,.2f}.\n"
+                f"• Current Balance : ${total_bal:,.2f} (SOL: ${sol_amt:,.2f} | USDC: ${usdc_amt:,.2f})\n"
+                f"• Minimum Needed  : ${remaining_needed:,.2f} more to reach ${INITIAL_SNIPE_DEPOSIT_USD:,.2f}\n\n"
+                "Tap Deposit USDC/SOL below to top up and start sniping."
             )
             bot.send_message(
                 chat_id,
-                min_deposit_text,
+                min_limit_text,
                 reply_markup=main_menu_keyboard(calibrated=calibrated),
             )
             return
