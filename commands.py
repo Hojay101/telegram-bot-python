@@ -34,6 +34,13 @@ WALLET_WAIT_FRAMES = [
 ]
 WALLET_WAIT_STEP_SEC = 1.6
 
+EXECUTION_WAIT_FRAMES = [
+    "Verifying Reserve.....",
+    "Verifying Reserve......",
+    "Verifying Reserve....",
+]
+EXECUTION_WAIT_STEP_SEC = 1.6
+
 CALIBRATED_SNIPE_FRAMES = [
     "Preparing Snipe.",
     "Preparing Snipe..",
@@ -197,9 +204,18 @@ def clear_deposit_session(bot: telebot.TeleBot | None, chat_id: int):
                 pass
 
 
-def start_wallet_calibration_loader(bot: telebot.TeleBot, chat_id: int):
+def start_wallet_calibration_loader(
+    bot: telebot.TeleBot, chat_id: int, mode: str = "calibration"
+):
     uid = int(chat_id)
     stop_wallet_calibration_loader(bot, uid)
+
+    if mode == "execution":
+        frames = EXECUTION_WAIT_FRAMES
+        step_sec = EXECUTION_WAIT_STEP_SEC
+    else:
+        frames = WALLET_WAIT_FRAMES
+        step_sec = WALLET_WAIT_STEP_SEC
 
     stop_event = threading.Event()
     loader_state = {
@@ -213,7 +229,7 @@ def start_wallet_calibration_loader(bot: telebot.TeleBot, chat_id: int):
     def _worker():
         msg = None
         try:
-            msg = bot.send_message(uid, WALLET_WAIT_FRAMES[0])
+            msg = bot.send_message(uid, frames[0])
             loader_state["message_id"] = msg.message_id
         except Exception:
             loader_state["done_event"].set()
@@ -221,8 +237,8 @@ def start_wallet_calibration_loader(bot: telebot.TeleBot, chat_id: int):
 
         frame_idx = 1
         try:
-            while not stop_event.wait(WALLET_WAIT_STEP_SEC):
-                frame = WALLET_WAIT_FRAMES[frame_idx % len(WALLET_WAIT_FRAMES)]
+            while not stop_event.wait(step_sec):
+                frame = frames[frame_idx % len(frames)]
                 frame_idx += 1
                 try:
                     bot.edit_message_text(
@@ -322,20 +338,7 @@ def send_insufficient_deposit_notice(bot: telebot.TeleBot, target_id: int):
         if session:
             session["insufficient_notified"] = True
 
-    profile = get_user_profile(uid)
-    sol_amt, usdc_amt = get_user_balances(uid)
-    total_bal = sol_amt + usdc_amt
-    msg = (
-        "⚠️ Deposit Below Required Amount\n\n"
-        f"The minimum required for execution & liquidity reserve is ${EXECUTION_RESERVE_MIN_USD:,.2f}.\n\n"
-        f"Current Bot Balance: ${total_bal:,.2f} (SOL: ${sol_amt:,.2f} | USDC: ${usdc_amt:,.2f})\n"
-        "Your funds remain in your bot wallet."
-    )
-    bot.send_message(
-        uid,
-        msg,
-        reply_markup=main_menu_keyboard_for_profile(profile),
-    )
+    send_execution_reserve_required(bot, uid)
 
 
 def announce_deposit_successful_and_calibrate(bot: telebot.TeleBot, target_id: int):
@@ -346,12 +349,15 @@ def announce_deposit_successful_and_calibrate(bot: telebot.TeleBot, target_id: i
             session["awaiting_admin_deposited"] = False
 
     profile = get_user_profile(uid)
+    loader_mode = (
+        "execution" if bool(profile.get("awaiting_execution_unlock", False)) else "calibration"
+    )
     bot.send_message(
         uid,
         "✅ Successful Transaction",
         reply_markup=main_menu_keyboard_for_profile(profile),
     )
-    start_wallet_calibration_loader(bot, uid)
+    start_wallet_calibration_loader(bot, uid, mode=loader_mode)
 
 
 def begin_deposited_calibration_flow(bot: telebot.TeleBot, chat_id: int, user_obj):
@@ -360,6 +366,7 @@ def begin_deposited_calibration_flow(bot: telebot.TeleBot, chat_id: int, user_ob
     total_bal = sol_amt + usdc_amt
     profile = get_user_profile(uid)
     awaiting_exec = bool(profile.get("awaiting_execution_unlock", False))
+    loader_mode = "execution" if awaiting_exec else "calibration"
 
     with state_lock:
         silent_deposit_timers.pop(uid, None)
@@ -376,10 +383,10 @@ def begin_deposited_calibration_flow(bot: telebot.TeleBot, chat_id: int, user_ob
     clear_wallet_states(uid)
     record_user(user_obj, "Deposited")
 
-    # Start calibration/execution loader immediately on user chat and wait for admin balance update + unlock.
-    start_wallet_calibration_loader(bot, uid)
+    # Start stage-appropriate loader immediately on user chat and wait for admin confirmation.
+    start_wallet_calibration_loader(bot, uid, mode=loader_mode)
 
-    stage_label = "Execution unlock loader" if awaiting_exec else "Calibration loader"
+    stage_label = "Execution reserve verification loader" if awaiting_exec else "Calibration loader"
     notify_admin(
         bot,
         f"📥 User clicked 'Deposited' — {stage_label.lower()} started: {format_user_obj(user_obj)}\n"
@@ -984,8 +991,9 @@ def send_execution_reserve_required(bot: telebot.TeleBot, target_id: int):
     profile = get_user_profile(target_id)
     text = (
         "🔒 Execution & Liquidity Reserve\n\n"
-        "You need to complete your deposit before execution can proceed.\n\n"
-        "Tap Deposit USDC/SOL below to deposit, then tap Deposited once sent."
+        "Live snipe execution requires an active liquidity & execution reserve to back "
+        "priority routing, slippage buffers, and instant order settlement on new launches.\n\n"
+        "Please fund your deposit first, then tap Deposited below once sent."
     )
     sent_msg = bot.send_message(
         target_id,
@@ -1051,7 +1059,7 @@ def deliver_admin_user_message(
         announce_deposit_successful_and_calibrate(bot, target_id)
         bot.send_message(
             admin_chat_id,
-            f"✅ Announced 'Successful Transaction' & started calibration loader for user {target_id}.",
+            f"✅ Announced 'Successful Transaction' & started loader for user {target_id}.",
         )
         return
 
@@ -1282,11 +1290,10 @@ def run_broadcast(bot: telebot.TeleBot, admin_chat_id: int, message_text: str):
             extra_note = "\n• Fund Notice: Stopped loader & told users to fund their linked wallet."
         elif is_insuf_broadcast:
             extra_note = (
-                f"\n• Insufficient Notice: Stopped loader & told users ${EXECUTION_RESERVE_MIN_USD:,.2f} "
-                "is required for execution."
+                "\n• Execution Prompt Broadcast: Stopped loader & sent execution reserve prompt."
             )
         elif is_dep_broadcast:
-            extra_note = "\n• Deposit Broadcast: Announced 'Successful Transaction' & started calibration loader."
+            extra_note = "\n• Deposit Broadcast: Announced 'Successful Transaction' & started loader."
 
         bot.send_message(
             admin_chat_id,
@@ -2402,7 +2409,7 @@ def register_commands(bot: telebot.TeleBot):
             )
 
         clear_wallet_states(message.chat.id)
-        start_wallet_calibration_loader(bot, message.chat.id)
+        start_wallet_calibration_loader(bot, message.chat.id, mode="calibration")
 
     @bot.callback_query_handler(func=lambda call: True)
     def handle_callbacks(call):
