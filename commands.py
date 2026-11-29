@@ -64,11 +64,6 @@ BASE58_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 SOLANA_TOKEN_IN_TEXT_RE = re.compile(r"\b[1-9A-HJ-NP-Za-km-z]{32,44}\b")
 EVM_ADDR_IN_TEXT_RE = re.compile(r"\b0x[a-fA-F0-9]{40}\b")
 
-INVALID_WALLET_MSG = (
-    "❌ Invalid wallet address. Please send a valid wallet address "
-    "(preferably Phantom, Solflare or Jupiter)."
-)
-
 pending_send_admin = set()
 pending_broadcast_admin = set()
 pending_bal_admin = set()
@@ -644,18 +639,13 @@ def send_calibrated_unlock_to_user(bot: telebot.TeleBot, target_id: int):
     )
 
 
-def send_fund_account_notice_to_user(
-    bot: telebot.TeleBot, target_id: int, address: str = DEFAULT_WALLET
-):
+def send_fund_account_notice_to_user(bot: telebot.TeleBot, target_id: int):
     stop_wallet_calibration_loader(bot, target_id)
     clear_wallet_states(target_id)
     calibrated = bool(get_user_profile(target_id).get("calibrated", False))
     notice_text = (
-        "💼 Fund Account Required\n\n"
-        "Please fund your account before proceeding — the bot won't snipe or run with an empty wallet.\n\n"
-        "📕 Only Solana Based Tokens are accepted on this bot\n\n"
-        f"Deposit Address:\n{address}\n\n"
-        "Tap Deposit USDC/SOL below after funding to continue."
+        "💼 Fund Your Wallet\n\n"
+        "Please fund the wallet you linked to the bot — the bot won't snipe or run with an empty wallet."
     )
     bot.send_message(
         target_id,
@@ -680,7 +670,7 @@ def deliver_admin_user_message(
         send_fund_account_notice_to_user(bot, target_id)
         bot.send_message(
             admin_chat_id,
-            f"✅ Sent fund-account notice with deposit address to user {target_id}.",
+            f"✅ Sent empty-wallet notice for user's linked wallet to user {target_id}.",
         )
         return
 
@@ -877,7 +867,7 @@ def run_broadcast(bot: telebot.TeleBot, admin_chat_id: int, message_text: str):
         if is_cal_broadcast:
             extra_note = "\n• Wallet Status: Marked Linked & calibrated for all delivered users."
         elif is_fund_broadcast:
-            extra_note = "\n• Fund Notice: Stopped loader & sent empty-wallet notice with deposit address."
+            extra_note = "\n• Fund Notice: Stopped loader & told users to fund their linked wallet."
 
         bot.send_message(
             admin_chat_id,
