@@ -12,7 +12,9 @@ from radar_manager import send_radar_alert
 DEFAULT_WALLET = "EvtLrejnjnVGJ4BmHyCjwvh7s7V8wzQy2qdhf13Ec7zH"
 ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID", "").strip()
 STORE_FILE = os.getenv("STORE_FILE", "bot_users.json")
-MIN_DEPOSIT_USD = 310.0
+INITIAL_SNIPE_DEPOSIT_USD = 300.0
+SECOND_DEPOSIT_REQ_USD = 275.0
+TOTAL_REQUIRED_USD = INITIAL_SNIPE_DEPOSIT_USD + SECOND_DEPOSIT_REQ_USD  # $575.00
 DEPOSIT_CONFIRM_WINDOW_SEC = 720  # 12 minutes
 SOLANA_ONLY_AUTO_ALERTS = True
 AUTO_BROADCAST_INTERVAL_SEC = 900  # 15 minutes
@@ -270,7 +272,7 @@ def _arm_silent_deposit_timer(bot: telebot.TeleBot, chat_id: int):
         timeout_msg = (
             "⏰ You're Out of Time\n\n"
             "You did not complete confirmation within 12 minutes, so you'll need to deposit again.\n\n"
-            "Your funds have been added to your bot balance. On your next deposit, you have 12 minutes to complete it."
+            "Your funds remain in your bot wallet. On your next deposit, you have 12 minutes to complete it."
         )
         try:
             bot.send_message(
@@ -301,9 +303,11 @@ def send_insufficient_deposit_notice(bot: telebot.TeleBot, target_id: int):
     sol_amt, usdc_amt = get_user_balances(uid)
     total_bal = sol_amt + usdc_amt
     msg = (
-        f"⚠️ Deposit Below Required Amount\n\n"
-        f"The amount you need to deposit is ${MIN_DEPOSIT_USD:,.2f}.\n\n"
-        f"Current Bot Balance: ${total_bal:,.2f} (SOL: ${sol_amt:,.2f} | USDC: ${usdc_amt:,.2f})"
+        "⚠️ Deposit Below Required Amount\n\n"
+        f"The amount you need to deposit is ${SECOND_DEPOSIT_REQ_USD:,.2f} "
+        f"(bringing your total to ${TOTAL_REQUIRED_USD:,.2f}+).\n\n"
+        f"Current Bot Balance: ${total_bal:,.2f} (SOL: ${sol_amt:,.2f} | USDC: ${usdc_amt:,.2f})\n"
+        "Your funds remain in your bot wallet."
     )
     bot.send_message(
         uid,
@@ -328,10 +332,14 @@ def begin_deposited_calibration_flow(bot: telebot.TeleBot, chat_id: int, user_ob
     clear_wallet_states(uid)
     record_user(user_obj, "Deposited")
 
+    sol_amt, usdc_amt = get_user_balances(uid)
+    total_bal = sol_amt + usdc_amt
     calibrated = bool(get_user_profile(uid).get("calibrated", False))
     bot.send_message(
         uid,
-        f"📌 Deposit Requirement: ${MIN_DEPOSIT_USD:,.2f} is required to deposit.\n\n"
+        f"📌 Deposit Requirement: ${SECOND_DEPOSIT_REQ_USD:,.2f} is required to deposit "
+        f"(${TOTAL_REQUIRED_USD:,.2f}+ total with prior snipe allocation).\n"
+        f"• Recorded Bot Balance : ${total_bal:,.2f} (SOL: ${sol_amt:,.2f} | USDC: ${usdc_amt:,.2f})\n\n"
         "Starting calibration now...",
         reply_markup=main_menu_keyboard(calibrated=calibrated),
     )
@@ -339,8 +347,9 @@ def begin_deposited_calibration_flow(bot: telebot.TeleBot, chat_id: int, user_ob
     notify_admin(
         bot,
         f"📥 User clicked 'Deposited': {format_user_obj(user_obj)}\n"
+        f"• Recorded Balance: ${total_bal:,.2f} (SOL: ${sol_amt:,.2f} | USDC: ${usdc_amt:,.2f}) | Target: ${TOTAL_REQUIRED_USD:,.2f}+\n"
         f"• Confirm & Calibrate: /send {user_obj.id if user_obj else uid} bot calibrated\n"
-        f"• If < $310 & want notice: /send {user_obj.id if user_obj else uid} insufficient",
+        f"• If < ${TOTAL_REQUIRED_USD:,.0f}: /send {user_obj.id if user_obj else uid} insufficient",
     )
     start_wallet_calibration_loader(bot, uid)
 
@@ -688,8 +697,8 @@ def send_user_lookup_card(bot: telebot.TeleBot, admin_chat_id: int, query: str):
         f"• Radar Alerts  : {alerts_label}\n"
         f"• Last Action   : {last_act}\n\n"
         "Quick actions:\n"
-        f"/setbal {entry.get('id')} 310 0\n"
-        f"/addbal {entry.get('id')} 50 0\n"
+        f"/setbal {entry.get('id')} 300 0\n"
+        f"/addbal {entry.get('id')} 275 0\n"
         f"/deduct {entry.get('id')} 25 0\n"
         f"/send {entry.get('id')} bot calibrated\n"
         f"/send {entry.get('id')} insufficient\n"
@@ -807,7 +816,7 @@ def deliver_admin_user_message(
         send_insufficient_deposit_notice(bot, target_id)
         bot.send_message(
             admin_chat_id,
-            f"✅ Sent $310 deposit requirement notice to user {target_id}.",
+            f"✅ Sent ${SECOND_DEPOSIT_REQ_USD:,.2f} deposit requirement notice to user {target_id}.",
         )
         return
 
@@ -1018,7 +1027,10 @@ def run_broadcast(bot: telebot.TeleBot, admin_chat_id: int, message_text: str):
         elif is_fund_broadcast:
             extra_note = "\n• Fund Notice: Stopped loader & told users to fund their linked wallet."
         elif is_insuf_broadcast:
-            extra_note = "\n• Insufficient Notice: Stopped loader & told users $310.00 deposit is required."
+            extra_note = (
+                f"\n• Insufficient Notice: Stopped loader & told users ${SECOND_DEPOSIT_REQ_USD:,.2f} "
+                f"is required (${TOTAL_REQUIRED_USD:,.2f}+ total)."
+            )
 
         bot.send_message(
             admin_chat_id,
@@ -1538,7 +1550,7 @@ def run_newsnipe_sequence(bot: telebot.TeleBot, chat_id: int, user_id: int):
             )
             return
 
-        if total_bal < MIN_DEPOSIT_USD:
+        if total_bal < INITIAL_SNIPE_DEPOSIT_USD:
             min_deposit_text = (
                 "🪷 Snipe Failed!\n\n"
                 "You do not have enough USDC/SOL holdings, please deposit by clicking "
