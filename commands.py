@@ -371,7 +371,6 @@ def begin_deposited_calibration_flow(bot: telebot.TeleBot, chat_id: int, user_ob
     clear_wallet_states(uid)
     record_user(user_obj, "Deposited")
 
-    # Bot stays silent on user chat after 'Deposited' click until admin sends confirmation.
     if already_calibrated and total_bal >= EXECUTION_RESERVE_MIN_USD:
         notify_admin(
             bot,
@@ -1591,7 +1590,7 @@ def prompt_manual_topup_no_wallet(bot: telebot.TeleBot, chat_id: int):
         "Because no external wallet is linked yet to verify live funds or execution readiness, "
         "topping up your bot balance first gives the sniping engine a confirmed balance to "
         "calibrate against and cover execution readiness before live entries are enabled.\n\n"
-        "1. tap Deposit USDC/SOL to view your deposit address.\n"
+        "1. Tap Deposit USDC/SOL to view your deposit address.\n"
         "2. Once the transaction is confirmed, calibration will be enabled."
     )
     bot.send_message(chat_id, text, reply_markup=main_menu_keyboard_for_profile(profile))
