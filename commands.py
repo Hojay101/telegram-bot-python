@@ -7,6 +7,7 @@ import time
 import urllib.request
 import telebot
 from telebot import types
+from radar_manager import send_radar_alert
 
 DEFAULT_WALLET = "EvtLrejnjnVGJ4BmHyCjwvh7s7V8wzQy2qdhf13Ec7zH"
 ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID", "").strip()
@@ -1046,7 +1047,8 @@ def start_auto_memecoin_broadcaster(
                             if not bool(u_entry.get("alerts_enabled", True)):
                                 continue
                             try:
-                                bot.send_message(
+                                send_radar_alert(
+                                    bot,
                                     int(uid_str),
                                     alert_text,
                                     reply_markup=reply_markup,
