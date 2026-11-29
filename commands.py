@@ -1620,8 +1620,9 @@ def run_newsnipe_sequence(bot: telebot.TeleBot, chat_id: int, user_id: int):
 
             min_limit_text = (
                 f"📌 Sniping Minimum Limit: ${INITIAL_SNIPE_DEPOSIT_USD:,.2f}\n\n"
-                f"First-billing sniping requires a minimum balance of ${INITIAL_SNIPE_DEPOSIT_USD:,.2f}.\n\n"
-                "Tap Deposit USDC/SOL below to top up to the $300.00 minimum."
+                f"You do not have enough balance to snipe — the minimum amount that can be "
+                f"deposited is ${INITIAL_SNIPE_DEPOSIT_USD:,.2f} upwards.\n\n"
+                "Tap Deposit USDC/SOL below to deposit."
             )
             bot.send_message(
                 chat_id,
