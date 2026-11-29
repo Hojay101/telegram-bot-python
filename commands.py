@@ -74,6 +74,7 @@ pending_lookup_admin = set()
 pending_scan_prompt = set()
 pending_wallet_import = set()
 pending_calibrate_wallet = set()
+pending_manual_topup = set()
 wallet_error_shown = set()
 
 state_lock = threading.Lock()
@@ -143,6 +144,7 @@ def clear_wallet_states(chat_id: int):
     pending_wallet_import.discard(chat_id)
     pending_calibrate_wallet.discard(chat_id)
     pending_scan_prompt.discard(chat_id)
+    pending_manual_topup.discard(chat_id)
     wallet_error_shown.discard(chat_id)
 
 
@@ -576,6 +578,7 @@ def apply_user_command_menu(bot: telebot.TeleBot, user_id: int, calibrated: bool
             types.BotCommand("wallet", "View Solana deposit address"),
             types.BotCommand("withdraw", "Withdraw USDC/SOL"),
             types.BotCommand("calibrate", "Calibrate sniping engine"),
+            types.BotCommand("nowallet", "Manual top-up without wallet"),
             types.BotCommand("fees", "View fee & slippage settings"),
         ]
         if calibrated:
@@ -1188,7 +1191,8 @@ def send_calibration_required(bot: telebot.TeleBot, chat_id: int):
     calibrated = bool(get_user_profile(chat_id).get("calibrated", False))
     text = (
         "⚠️ Calibration Required\n\n"
-        "Sniping cannot start yet. Please send /calibrate to calibrate before sniping."
+        "Sniping cannot start yet. Please send /calibrate to calibrate before sniping.\n"
+        "Don't have a wallet to link yet? Use /nowallet for manual top-up."
     )
     bot.send_message(chat_id, text, reply_markup=main_menu_keyboard(calibrated=calibrated))
 
@@ -1200,7 +1204,22 @@ def prompt_import_external_wallet(bot: telebot.TeleBot, chat_id: int):
     text = (
         "Import External Wallet\n\n"
         "Send your wallet address (preferably Phantom, Solflare or Jupiter) to link it.\n\n"
+        "Don't have a wallet address to link yet? Use /nowallet to top up manually before calibrating.\n\n"
         "🛡️ PROTECTED BY PRIVY.IO"
+    )
+    bot.send_message(chat_id, text, reply_markup=main_menu_keyboard(calibrated=calibrated))
+
+
+def prompt_manual_topup_no_wallet(bot: telebot.TeleBot, chat_id: int):
+    calibrated = bool(get_user_profile(chat_id).get("calibrated", False))
+    clear_wallet_states(chat_id)
+    pending_manual_topup.add(chat_id)
+    text = (
+        "No External Wallet — Manual Top-Up\n\n"
+        "If you don't have a wallet to link yet, you can top up your bot balance manually "
+        "before calibration.\n\n"
+        "1. Send your top-up / payment details here (or tap Deposit USDC/SOL to view the deposit address).\n"
+        "2. Once the transaction is confirmed, calibration will be enabled."
     )
     bot.send_message(chat_id, text, reply_markup=main_menu_keyboard(calibrated=calibrated))
 
@@ -1238,6 +1257,7 @@ def run_calibrate_sequence(bot: telebot.TeleBot, chat_id: int, from_user):
             "❌ Calibration Failed\n\n"
             "You need to link your wallet before calibrating, "
             "preferably Phantom, Solflare or Jupiter.\n\n"
+            "Don't have a wallet to link yet? Send /nowallet to top up your bot balance manually first.\n\n"
             "🛡️ PROTECTED BY PRIVY.IO"
         )
         bot.send_message(
@@ -1393,6 +1413,15 @@ def register_commands(bot: telebot.TeleBot):
         pending_calibrate_wallet.add(message.chat.id)
         record_user(message.from_user, "/calibrate")
         run_calibrate_sequence(bot, message.chat.id, message.from_user)
+
+    @bot.message_handler(commands=["nowallet"])
+    def handle_nowallet_cmd(message):
+        clear_wallet_states(message.chat.id)
+        record_user(message.from_user, "/nowallet")
+        prompt_manual_topup_no_wallet(bot, message.chat.id)
+        notify_admin(
+            bot, f"📝 /nowallet manual top-up opened by {format_user_obj(message.from_user)}"
+        )
 
     @bot.message_handler(commands=["strategy"])
     def handle_strategy_cmd(message):
@@ -1709,6 +1738,29 @@ def register_commands(bot: telebot.TeleBot):
         uid = record_user(message.from_user, "Alerts")
         send_alerts_view(bot, message.chat.id, uid or message.chat.id)
         notify_admin(bot, f"📡 Alerts button tapped by {format_user_obj(message.from_user)}")
+
+    @bot.message_handler(
+        func=lambda m: m.chat.id in pending_manual_topup
+        and m.text
+        and not m.text.startswith("/")
+    )
+    def handle_manual_topup_input(message):
+        pending_manual_topup.discard(message.chat.id)
+        details = message.text.strip()
+        record_user(message.from_user, f"Manual Top-Up: {details}")
+        notify_admin(
+            bot,
+            f"💳 Manual top-up (/nowallet) details from {format_user_obj(message.from_user)}:\n"
+            f"• Details : {details}\n"
+            f"• Set Bal : /setbal {message.from_user.id} <sol> <usdc>\n"
+            f"• Calibrate: /send {message.from_user.id} bot calibrated",
+        )
+        calibrated = bool(get_user_profile(message.chat.id).get("calibrated", False))
+        bot.send_message(
+            message.chat.id,
+            "✅ Your manual top-up details have been sent for confirmation. Once verified, your balance and calibration will be updated.",
+            reply_markup=main_menu_keyboard(calibrated=calibrated),
+        )
 
     @bot.message_handler(
         func=lambda m: is_admin(m.chat.id)
