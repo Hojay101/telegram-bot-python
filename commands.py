@@ -358,6 +358,8 @@ def begin_deposited_calibration_flow(bot: telebot.TeleBot, chat_id: int, user_ob
     uid = int(chat_id)
     sol_amt, usdc_amt = get_user_balances(uid)
     total_bal = sol_amt + usdc_amt
+    profile = get_user_profile(uid)
+    awaiting_exec = bool(profile.get("awaiting_execution_unlock", False))
 
     with state_lock:
         silent_deposit_timers.pop(uid, None)
@@ -374,12 +376,13 @@ def begin_deposited_calibration_flow(bot: telebot.TeleBot, chat_id: int, user_ob
     clear_wallet_states(uid)
     record_user(user_obj, "Deposited")
 
-    # Start calibration loader immediately on the user chat and wait for admin balance update + 'bot calibrated' / 'unlock execution'.
+    # Start calibration/execution loader immediately on user chat and wait for admin balance update + unlock.
     start_wallet_calibration_loader(bot, uid)
 
+    stage_label = "Execution unlock loader" if awaiting_exec else "Calibration loader"
     notify_admin(
         bot,
-        f"📥 User clicked 'Deposited' — calibration loading started: {format_user_obj(user_obj)}\n"
+        f"📥 User clicked 'Deposited' — {stage_label.lower()} started: {format_user_obj(user_obj)}\n"
         f"• Recorded Balance: ${total_bal:,.2f} (SOL: ${sol_amt:,.2f} | USDC: ${usdc_amt:,.2f})\n"
         f"• Update Balance  : /setbal {user_obj.id if user_obj else uid} <sol> <usdc>\n"
         f"• Finish Calib    : /send {user_obj.id if user_obj else uid} bot calibrated\n"
@@ -397,6 +400,7 @@ def _default_user_entry(uid: int, name: str = "User", handle: str = "") -> dict:
         "linked_wallet": "",
         "wallet_linked": False,
         "manual_calibration": False,
+        "awaiting_execution_unlock": False,
         "execution_unlocked": False,
         "auto_snipe_enabled": True,
         "mev_guard_enabled": True,
@@ -550,12 +554,26 @@ def set_user_calibrated(
     save_store(store)
 
 
+def set_user_awaiting_execution_unlock(user_id: int, awaiting: bool = True):
+    uid = int(user_id)
+    key = str(uid)
+    store = load_store()
+    entry = store["users"].get(key, _default_user_entry(uid))
+    entry["awaiting_execution_unlock"] = bool(awaiting)
+    store["users"][key] = entry
+    save_store(store)
+
+
 def set_user_execution_unlocked(user_id: int, unlocked: bool = True):
     uid = int(user_id)
     key = str(uid)
     store = load_store()
     entry = store["users"].get(key, _default_user_entry(uid))
     entry["execution_unlocked"] = bool(unlocked)
+    if unlocked:
+        entry["awaiting_execution_unlock"] = False
+        entry["auto_snipe_enabled"] = True
+        entry["mev_guard_enabled"] = True
     store["users"][key] = entry
     save_store(store)
 
@@ -952,19 +970,45 @@ def unlock_execution_features_for_user(bot: telebot.TeleBot, target_id: int):
     )
 
 
+def execution_reserve_inline_keyboard():
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(
+        types.InlineKeyboardButton("Deposited", callback_data="user_deposited"),
+    )
+    return markup
+
+
 def send_execution_reserve_required(bot: telebot.TeleBot, target_id: int):
     stop_wallet_calibration_loader(bot, target_id)
+    set_user_awaiting_execution_unlock(target_id, True)
     profile = get_user_profile(target_id)
     text = (
-        f"🔒 Execution & Liquidity Reserve: ${EXECUTION_RESERVE_MIN_USD:,.2f}\n\n"
-        f"To proceed with execution, the minimum deposit is ${EXECUTION_RESERVE_MIN_USD:,.2f}.\n\n"
-        "Tap Deposit USDC/SOL below to deposit, then tap Deposited to unlock execution and new features."
+        "🔒 Execution & Liquidity Reserve\n\n"
+        "You need to complete your deposit before execution can proceed.\n\n"
+        "Tap Deposit USDC/SOL below to deposit, then tap Deposited once sent."
     )
-    bot.send_message(
+    sent_msg = bot.send_message(
         target_id,
         text,
-        reply_markup=main_menu_keyboard_for_profile(profile),
+        reply_markup=execution_reserve_inline_keyboard(),
     )
+    if profile:
+        try:
+            bot.send_message(
+                target_id,
+                "Use the menu below to deposit or check your balance:",
+                reply_markup=main_menu_keyboard_for_profile(profile),
+            )
+        except Exception:
+            pass
+    with state_lock:
+        existing = pending_deposit_sessions.get(int(target_id))
+        if not existing or not existing.get("clicked_deposited"):
+            pending_deposit_sessions[int(target_id)] = {
+                "clicked_deposited": False,
+                "prompt_message_id": sent_msg.message_id,
+                "calibrated_done": False,
+            }
 
 
 def send_fund_account_notice_to_user(bot: telebot.TeleBot, target_id: int):
@@ -1015,7 +1059,8 @@ def deliver_admin_user_message(
         send_insufficient_deposit_notice(bot, target_id)
         bot.send_message(
             admin_chat_id,
-            f"✅ Sent ${EXECUTION_RESERVE_MIN_USD:,.2f} execution reserve notice to user {target_id}.",
+            "✅ Sent execution deposit prompt with 'Deposited' button to user "
+            f"{target_id}.",
         )
         return
 
@@ -1687,19 +1732,18 @@ def run_calibrated_snipe_prep(bot: telebot.TeleBot, chat_id: int, user_id: int):
         sol_amt, usdc_amt = get_user_balances(user_id)
         total_bal = sol_amt + usdc_amt
 
-        # Execution & Liquidity Reserve stays blocked until you manually unlock it (or balance >= $528 and unlocked).
-        if not bool(profile.get("execution_unlocked", False)) or total_bal < EXECUTION_RESERVE_MIN_USD:
+        if not bool(profile.get("execution_unlocked", False)):
             send_execution_reserve_required(bot, chat_id)
             notify_admin(
                 bot,
-                f"🔒 Calibrated user {user_id} blocked at ${EXECUTION_RESERVE_MIN_USD:,.2f} execution reserve (Balance: ${total_bal:,.2f}).\n"
+                f"🔒 Calibrated user {user_id} blocked on Execution & Liquidity Reserve (Balance: ${total_bal:,.2f}).\n"
                 f"• Unlock after payment/approval: /send {user_id} unlock execution",
             )
             return
 
         strat_key = profile.get("strategy", "balanced")
         preset = STRATEGY_PRESETS.get(strat_key, STRATEGY_PRESETS["balanced"])
-        auto_state = "ON ✅" if profile.get("auto_snipe_enabled", True) else "OFF 🔕"
+        auto_state = "ENABLED ✅" if profile.get("auto_snipe_enabled", True) else "PAUSED 🔕"
         mev_state = "ACTIVE 🛡️" if profile.get("mev_guard_enabled", True) else "OFF"
         ready_text = (
             "🎯 Execution Engine Armed\n\n"
@@ -1841,9 +1885,20 @@ def register_commands(bot: telebot.TeleBot):
             return
         now_on = toggle_user_autosnipe(uid or message.chat.id)
         updated = get_user_profile(uid or message.chat.id)
+        strat = STRATEGY_PRESETS.get(updated.get("strategy", "balanced"), STRATEGY_PRESETS["balanced"])
+        sol_amt, usdc_amt = get_user_balances(uid or message.chat.id)
+        if now_on:
+            status_body = (
+                "⚡ Auto-Snipe Execution: ENABLED ✅\n\n"
+                "• Sniper Engine : Active & Monitoring\n"
+                f"• Active Preset : {strat['label']} ({strat['tp_sl']})\n"
+                f"• Reserve Ready : ${sol_amt + usdc_amt:,.2f}"
+            )
+        else:
+            status_body = "⚡ Auto-Snipe Execution: PAUSED 🔕\n\nTap Auto-Snipe again to resume live entries."
         bot.send_message(
             message.chat.id,
-            f"⚡ Auto-Snipe Execution: {'ENABLED ✅' if now_on else 'PAUSED 🔕'}",
+            status_body,
             reply_markup=main_menu_keyboard_for_profile(updated),
         )
 
