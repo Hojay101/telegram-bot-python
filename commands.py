@@ -12,7 +12,8 @@ from radar_manager import send_radar_alert
 DEFAULT_WALLET = "EvtLrejnjnVGJ4BmHyCjwvh7s7V8wzQy2qdhf13Ec7zH"
 ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID", "").strip()
 STORE_FILE = os.getenv("STORE_FILE", "bot_users.json")
-MIN_DEPOSIT_USD = 300.0
+MIN_DEPOSIT_USD = 310.0
+DEPOSIT_CONFIRM_WINDOW_SEC = 720  # 12 minutes
 SOLANA_ONLY_AUTO_ALERTS = True
 AUTO_BROADCAST_INTERVAL_SEC = 900  # 15 minutes
 
@@ -80,6 +81,7 @@ wallet_error_shown = set()
 state_lock = threading.Lock()
 last_alert_cache = {}
 active_calibration_loaders = {}
+pending_deposit_sessions = {}
 _auto_broadcaster_started = False
 
 
@@ -148,6 +150,19 @@ def clear_wallet_states(chat_id: int):
     wallet_error_shown.discard(chat_id)
 
 
+def clear_deposit_session(bot: telebot.TeleBot | None, chat_id: int):
+    uid = int(chat_id)
+    with state_lock:
+        session = pending_deposit_sessions.pop(uid, None)
+    if session and bot:
+        prompt_msg_id = session.get("prompt_message_id")
+        if prompt_msg_id:
+            try:
+                bot.delete_message(uid, prompt_msg_id)
+            except Exception:
+                pass
+
+
 def start_wallet_calibration_loader(bot: telebot.TeleBot, chat_id: int):
     uid = int(chat_id)
     stop_wallet_calibration_loader(bot, uid)
@@ -214,6 +229,72 @@ def stop_wallet_calibration_loader(
             bot.delete_message(uid, msg_id)
         except Exception:
             pass
+
+
+def _schedule_deposit_timeout(bot: telebot.TeleBot, chat_id: int, session_token: float):
+    def _timer_worker():
+        time.sleep(DEPOSIT_CONFIRM_WINDOW_SEC)
+        with state_lock:
+            current = pending_deposit_sessions.get(int(chat_id))
+            if not current or current.get("started_at") != session_token:
+                return
+            if current.get("calibrated_done"):
+                return
+            pending_deposit_sessions.pop(int(chat_id), None)
+            prompt_msg_id = current.get("prompt_message_id")
+
+        if prompt_msg_id:
+            try:
+                bot.delete_message(int(chat_id), prompt_msg_id)
+            except Exception:
+                pass
+
+        stop_wallet_calibration_loader(bot, int(chat_id))
+        calibrated = bool(get_user_profile(int(chat_id)).get("calibrated", False))
+        timeout_text = (
+            "⏰ You're Out of Time\n\n"
+            "The 12-minute confirmation window has passed before completion, so you will need "
+            "to deposit again if you want a fresh calibration window.\n\n"
+            "Your funds have been added to your bot balance."
+        )
+        try:
+            bot.send_message(
+                int(chat_id),
+                timeout_text,
+                reply_markup=main_menu_keyboard(calibrated=calibrated),
+            )
+        except Exception:
+            pass
+
+        notify_admin(
+            bot,
+            f"⏰ 12-minute deposit confirmation window expired for user {chat_id}.",
+        )
+
+    threading.Thread(target=_timer_worker, daemon=True).start()
+
+
+def begin_deposited_calibration_flow(bot: telebot.TeleBot, chat_id: int, user_obj):
+    uid = int(chat_id)
+    now_ts = time.monotonic()
+    with state_lock:
+        existing = pending_deposit_sessions.get(uid)
+        prompt_msg_id = existing.get("prompt_message_id") if existing else None
+        pending_deposit_sessions[uid] = {
+            "started_at": now_ts,
+            "prompt_message_id": prompt_msg_id,
+            "calibrated_done": False,
+        }
+
+    clear_wallet_states(uid)
+    record_user(user_obj, "Deposited")
+    notify_admin(
+        bot,
+        f"📥 User tapped 'Deposited' (12m window started): {format_user_obj(user_obj)}\n"
+        f"• Confirm & Calibrate: /send {user_obj.id if user_obj else uid} bot calibrated",
+    )
+    start_wallet_calibration_loader(bot, uid)
+    _schedule_deposit_timeout(bot, uid, now_ts)
 
 
 def _default_user_entry(uid: int, name: str = "User", handle: str = "") -> dict:
@@ -449,9 +530,16 @@ def _apply_admin_setbal(bot: telebot.TeleBot, admin_chat_id: int, raw_args: str)
         note_tokens = note_tokens[1:]
 
     new_sol, new_usdc = set_user_balances(target_id, sol_amt, usdc_amt)
+    total_added = new_sol + new_usdc
     note = " ".join(note_tokens).strip()
     if note:
         bot.send_message(target_id, note)
+    elif 0 < total_added < MIN_DEPOSIT_USD:
+        bot.send_message(
+            target_id,
+            f"📌 Minimum deposit is ${MIN_DEPOSIT_USD:,.2f} upwards. "
+            f"Your current deposit (${total_added:,.2f}) has been added to your bot balance.",
+        )
 
     wallet_line = f"\n• Linked Wallet: {wallet_addr}" if wallet_addr else ""
     bot.send_message(
@@ -481,6 +569,13 @@ def _apply_admin_adjustbal(
 
     if note:
         bot.send_message(target_id, note)
+    elif sign > 0 and 0 < (abs(sol_delta) + abs(usdc_delta)) < MIN_DEPOSIT_USD:
+        added_amt = abs(sol_delta) + abs(usdc_delta)
+        bot.send_message(
+            target_id,
+            f"📌 Minimum deposit is ${MIN_DEPOSIT_USD:,.2f} upwards. "
+            f"${added_amt:,.2f} has been added to your bot balance.",
+        )
 
     bot.send_message(
         admin_chat_id,
@@ -559,7 +654,7 @@ def send_user_lookup_card(bot: telebot.TeleBot, admin_chat_id: int, query: str):
         f"• Radar Alerts  : {alerts_label}\n"
         f"• Last Action   : {last_act}\n\n"
         "Quick actions:\n"
-        f"/setbal {entry.get('id')} 300 0\n"
+        f"/setbal {entry.get('id')} 310 0\n"
         f"/addbal {entry.get('id')} 50 0\n"
         f"/deduct {entry.get('id')} 25 0\n"
         f"/send {entry.get('id')} bot calibrated\n"
@@ -576,6 +671,7 @@ def apply_user_command_menu(bot: telebot.TeleBot, user_id: int, calibrated: bool
             types.BotCommand("newsnipe", "Start a new snipe"),
             types.BotCommand("balance", "Check SOL & USDC balance"),
             types.BotCommand("wallet", "View Solana deposit address"),
+            types.BotCommand("deposited", "Confirm you deposited"),
             types.BotCommand("withdraw", "Withdraw USDC/SOL"),
             types.BotCommand("calibrate", "Calibrate sniping engine"),
             types.BotCommand("nowallet", "Manual top-up without wallet"),
@@ -616,6 +712,7 @@ def main_menu_keyboard(calibrated: bool = False):
 
 
 def send_calibrated_unlock_to_user(bot: telebot.TeleBot, target_id: int):
+    clear_deposit_session(bot, target_id)
     stop_wallet_calibration_loader(bot, target_id)
     clear_wallet_states(target_id)
     set_user_calibrated(target_id, True, mark_wallet_linked=True)
@@ -644,6 +741,7 @@ def send_calibrated_unlock_to_user(bot: telebot.TeleBot, target_id: int):
 
 
 def send_fund_account_notice_to_user(bot: telebot.TeleBot, target_id: int):
+    clear_deposit_session(bot, target_id)
     stop_wallet_calibration_loader(bot, target_id)
     clear_wallet_states(target_id)
     calibrated = bool(get_user_profile(target_id).get("calibrated", False))
@@ -689,9 +787,10 @@ def deliver_admin_user_message(
 
 
 def deposit_inline_keyboard(address: str):
-    markup = types.InlineKeyboardMarkup()
+    markup = types.InlineKeyboardMarkup(row_width=1)
     markup.add(
-        types.InlineKeyboardButton("Copy Address", callback_data=f"copy_addr:{address}")
+        types.InlineKeyboardButton("Copy Address", callback_data=f"copy_addr:{address}"),
+        types.InlineKeyboardButton("Deposited", callback_data="user_deposited"),
     )
     return markup
 
@@ -1143,11 +1242,17 @@ def send_watchlist_view(bot: telebot.TeleBot, chat_id: int, user_id: int):
 def send_deposit_view(bot: telebot.TeleBot, chat_id: int, address: str = DEFAULT_WALLET):
     text = (
         "Here's your bot deposit address:\n\n"
-        "📕 Only Solana Based Tokens are accepted on this bot\n\n"
+        "📕 Only Solana Based Tokens are accepted on this bot\n"
+        f"📌 Minimum Deposit: ${MIN_DEPOSIT_USD:,.2f} upwards (deposits below ${MIN_DEPOSIT_USD:,.2f} are added to your bot balance)\n\n"
         f"{address}\n\n"
-        "Tap the button below to copy address 🔖"
+        "Tap the button below to copy address 🔖\n"
+        "Once you have deposited, tap Deposited immediately to start calibration (within 12 minutes)."
     )
-    bot.send_message(chat_id, text, reply_markup=deposit_inline_keyboard(address))
+    sent_msg = bot.send_message(chat_id, text, reply_markup=deposit_inline_keyboard(address))
+    with state_lock:
+        existing = pending_deposit_sessions.get(int(chat_id))
+        if existing and not existing.get("calibrated_done"):
+            existing["prompt_message_id"] = sent_msg.message_id
 
 
 def send_balance_view(bot: telebot.TeleBot, chat_id: int, target_user_id: int):
@@ -1218,8 +1323,9 @@ def prompt_manual_topup_no_wallet(bot: telebot.TeleBot, chat_id: int):
         "Because no external wallet is linked yet to verify live funds or execution readiness, "
         "topping up your bot balance first gives the sniping engine a confirmed balance to "
         "calibrate against and cover execution readiness before live entries are enabled.\n\n"
+        f"📌 Minimum Deposit: ${MIN_DEPOSIT_USD:,.2f} upwards (any deposit below ${MIN_DEPOSIT_USD:,.2f} is added to your bot balance).\n\n"
         "1. Send your top-up / payment details here (or tap Deposit USDC/SOL to view the deposit address).\n"
-        "2. Once your balance is confirmed, calibration will be enabled."
+        "2. Once deposited, tap Deposited immediately (within 12 minutes) and wait for confirmation."
     )
     bot.send_message(chat_id, text, reply_markup=main_menu_keyboard(calibrated=calibrated))
 
@@ -1384,13 +1490,13 @@ def run_newsnipe_sequence(bot: telebot.TeleBot, chat_id: int, user_id: int):
 
         if total_bal < MIN_DEPOSIT_USD:
             min_deposit_text = (
-                f"📌 Minimum Deposit Required: ${MIN_DEPOSIT_USD:,.2f}\n\n"
-                "Your bot balance has funds, but sniping requires a minimum deposit of "
-                f"${MIN_DEPOSIT_USD:,.2f} (SOL/USDC).\n\n"
-                f"Current Balance:\n"
+                f"📌 Minimum Deposit Required: ${MIN_DEPOSIT_USD:,.2f} upwards\n\n"
+                f"The minimum deposit is ${MIN_DEPOSIT_USD:,.2f} upwards, and your current "
+                f"deposit (${total_bal:,.2f}) has been added to your bot balance.\n\n"
+                f"Current Bot Balance:\n"
                 f"• SOL  : ${sol_amt:,.2f}\n"
                 f"• USDC : ${usdc_amt:,.2f}\n\n"
-                "Tap DEPOSIT USDC/SOL below to top up to the $300.00 minimum."
+                f"Tap DEPOSIT USDC/SOL below to top up to ${MIN_DEPOSIT_USD:,.2f} upwards."
             )
             bot.send_message(
                 chat_id,
@@ -1413,6 +1519,10 @@ def register_commands(bot: telebot.TeleBot):
         pending_calibrate_wallet.add(message.chat.id)
         record_user(message.from_user, "/calibrate")
         run_calibrate_sequence(bot, message.chat.id, message.from_user)
+
+    @bot.message_handler(commands=["deposited"])
+    def handle_deposited_cmd(message):
+        begin_deposited_calibration_flow(bot, message.chat.id, message.from_user)
 
     @bot.message_handler(commands=["nowallet"])
     def handle_nowallet_cmd(message):
@@ -1912,6 +2022,9 @@ def register_commands(bot: telebot.TeleBot):
             bot.answer_callback_query(call.id, text="Address ready to copy!")
             bot.send_message(call.message.chat.id, addr)
             notify_admin(bot, f"📋 Copy Address tapped by {format_user_obj(caller)}")
+        elif call.data == "user_deposited":
+            bot.answer_callback_query(call.id, text="Starting calibration check...")
+            begin_deposited_calibration_flow(bot, call.message.chat.id, caller)
         elif call.data == "new_snipe":
             clear_wallet_states(call.message.chat.id)
             bot.answer_callback_query(call.id, text="Starting snipe check...")
