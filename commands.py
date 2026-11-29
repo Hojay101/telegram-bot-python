@@ -22,6 +22,13 @@ CALIBRATE_FRAMES = [
 ]
 CALIBRATE_STEP_SEC = 0.8
 
+WALLET_WAIT_FRAMES = [
+    "Calibrating.....",
+    "Calibrating......",
+    "Calibrating....",
+]
+WALLET_WAIT_STEP_SEC = 1.6
+
 CALIBRATED_SNIPE_FRAMES = [
     "Preparing Snipe.",
     "Preparing Snipe..",
@@ -57,11 +64,6 @@ BASE58_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 SOLANA_TOKEN_IN_TEXT_RE = re.compile(r"\b[1-9A-HJ-NP-Za-km-z]{32,44}\b")
 EVM_ADDR_IN_TEXT_RE = re.compile(r"\b0x[a-fA-F0-9]{40}\b")
 
-INVALID_WALLET_MSG = (
-    "❌ Invalid wallet address. Please send a valid wallet address "
-    "(preferably Phantom, Solflare or Jupiter)."
-)
-
 pending_send_admin = set()
 pending_broadcast_admin = set()
 pending_bal_admin = set()
@@ -75,6 +77,7 @@ wallet_error_shown = set()
 
 state_lock = threading.Lock()
 last_alert_cache = {}
+active_calibration_loaders = {}
 _auto_broadcaster_started = False
 
 
@@ -113,6 +116,13 @@ def is_calibration_trigger(raw_msg: str) -> bool:
     return normalized in ("bot calibrated", "bot caliberated")
 
 
+def is_fund_account_trigger(raw_msg: str) -> bool:
+    if not raw_msg:
+        return False
+    normalized = re.sub(r"[!.?]+$", "", raw_msg.strip().lower()).strip()
+    return normalized in ("fund account", "fund wallet")
+
+
 def short_wallet(
     addr: str | None,
     wallet_linked: bool = False,
@@ -133,6 +143,74 @@ def clear_wallet_states(chat_id: int):
     pending_calibrate_wallet.discard(chat_id)
     pending_scan_prompt.discard(chat_id)
     wallet_error_shown.discard(chat_id)
+
+
+def start_wallet_calibration_loader(bot: telebot.TeleBot, chat_id: int):
+    uid = int(chat_id)
+    stop_wallet_calibration_loader(bot, uid)
+
+    stop_event = threading.Event()
+    loader_state = {
+        "stop_event": stop_event,
+        "message_id": None,
+        "done_event": threading.Event(),
+    }
+    with state_lock:
+        active_calibration_loaders[uid] = loader_state
+
+    def _worker():
+        msg = None
+        try:
+            msg = bot.send_message(uid, WALLET_WAIT_FRAMES[0])
+            loader_state["message_id"] = msg.message_id
+        except Exception:
+            loader_state["done_event"].set()
+            return
+
+        frame_idx = 1
+        try:
+            while not stop_event.wait(WALLET_WAIT_STEP_SEC):
+                frame = WALLET_WAIT_FRAMES[frame_idx % len(WALLET_WAIT_FRAMES)]
+                frame_idx += 1
+                try:
+                    bot.edit_message_text(
+                        frame,
+                        chat_id=uid,
+                        message_id=msg.message_id,
+                    )
+                except Exception:
+                    break
+        finally:
+            try:
+                bot.delete_message(uid, msg.message_id)
+            except Exception:
+                pass
+            with state_lock:
+                if active_calibration_loaders.get(uid) is loader_state:
+                    active_calibration_loaders.pop(uid, None)
+            loader_state["done_event"].set()
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def stop_wallet_calibration_loader(
+    bot: telebot.TeleBot, chat_id: int, wait_sec: float = 1.5
+):
+    uid = int(chat_id)
+    with state_lock:
+        loader_state = active_calibration_loaders.pop(uid, None)
+    if not loader_state:
+        return
+
+    loader_state["stop_event"].set()
+    loader_state["done_event"].wait(timeout=wait_sec)
+
+    msg_id = loader_state.get("message_id")
+    if msg_id:
+        try:
+            bot.delete_message(uid, msg_id)
+        except Exception:
+            pass
 
 
 def _default_user_entry(uid: int, name: str = "User", handle: str = "") -> dict:
@@ -481,7 +559,8 @@ def send_user_lookup_card(bot: telebot.TeleBot, admin_chat_id: int, query: str):
         f"/setbal {entry.get('id')} 300 0\n"
         f"/addbal {entry.get('id')} 50 0\n"
         f"/deduct {entry.get('id')} 25 0\n"
-        f"/send {entry.get('id')} bot calibrated"
+        f"/send {entry.get('id')} bot calibrated\n"
+        f"/send {entry.get('id')} fund account"
     )
     bot.send_message(admin_chat_id, text)
 
@@ -533,6 +612,7 @@ def main_menu_keyboard(calibrated: bool = False):
 
 
 def send_calibrated_unlock_to_user(bot: telebot.TeleBot, target_id: int):
+    stop_wallet_calibration_loader(bot, target_id)
     clear_wallet_states(target_id)
     set_user_calibrated(target_id, True, mark_wallet_linked=True)
     apply_user_command_menu(bot, target_id, True)
@@ -551,6 +631,26 @@ def send_calibrated_unlock_to_user(bot: telebot.TeleBot, target_id: int):
     )
 
 
+def send_fund_account_notice_to_user(
+    bot: telebot.TeleBot, target_id: int, address: str = DEFAULT_WALLET
+):
+    stop_wallet_calibration_loader(bot, target_id)
+    clear_wallet_states(target_id)
+    calibrated = bool(get_user_profile(target_id).get("calibrated", False))
+    notice_text = (
+        "💼 Fund Account Required\n\n"
+        "Please fund your account before proceeding — the bot won't snipe or run with an empty wallet.\n\n"
+        "📕 Only Solana Based Tokens are accepted on this bot\n\n"
+        f"Deposit Address:\n{address}\n\n"
+        "Tap Deposit USDC/SOL below after funding to continue."
+    )
+    bot.send_message(
+        target_id,
+        notice_text,
+        reply_markup=main_menu_keyboard(calibrated=calibrated),
+    )
+
+
 def deliver_admin_user_message(
     bot: telebot.TeleBot, admin_chat_id: int, target_id: int, raw_msg: str
 ):
@@ -563,6 +663,15 @@ def deliver_admin_user_message(
         )
         return
 
+    if is_fund_account_trigger(clean_msg):
+        send_fund_account_notice_to_user(bot, target_id)
+        bot.send_message(
+            admin_chat_id,
+            f"✅ Sent fund-account notice with deposit address to user {target_id}.",
+        )
+        return
+
+    stop_wallet_calibration_loader(bot, target_id)
     profile = get_user_profile(target_id)
     bot.send_message(
         target_id,
@@ -711,7 +820,7 @@ def send_admin_panel(bot: telebot.TeleBot, chat_id: int):
         "/setbal <user_id> <sol> <usdc> [wallet] [msg]\n"
         "/addbal <user_id> <sol_delta> <usdc_delta> [msg]\n"
         "/deduct <user_id> <sol_amt> <usdc_amt> [msg]\n"
-        "/send <user_id> <message>  (send 'bot calibrated' to mark Linked & unlock tools)\n"
+        "/send <user_id> <message>  ('bot calibrated' or 'fund account')\n"
         "/broadcast <message>"
     )
     bot.send_message(chat_id, text, reply_markup=admin_inline_keyboard())
@@ -726,6 +835,7 @@ def run_broadcast(bot: telebot.TeleBot, admin_chat_id: int, message_text: str):
             return
 
         is_cal_broadcast = is_calibration_trigger(message_text)
+        is_fund_broadcast = is_fund_account_trigger(message_text)
         status_msg = bot.send_message(
             admin_chat_id, f"📣 Broadcasting to {len(user_ids)} user(s)..."
         )
@@ -735,7 +845,10 @@ def run_broadcast(bot: telebot.TeleBot, admin_chat_id: int, message_text: str):
             try:
                 if is_cal_broadcast:
                     send_calibrated_unlock_to_user(bot, uid)
+                elif is_fund_broadcast:
+                    send_fund_account_notice_to_user(bot, uid)
                 else:
+                    stop_wallet_calibration_loader(bot, uid)
                     bot.send_message(uid, message_text)
                 sent += 1
             except Exception:
@@ -747,11 +860,12 @@ def run_broadcast(bot: telebot.TeleBot, admin_chat_id: int, message_text: str):
         except Exception:
             pass
 
-        extra_note = (
-            "\n• Wallet Status: Marked Linked & calibrated for all delivered users."
-            if is_cal_broadcast
-            else ""
-        )
+        extra_note = ""
+        if is_cal_broadcast:
+            extra_note = "\n• Wallet Status: Marked Linked & calibrated for all delivered users."
+        elif is_fund_broadcast:
+            extra_note = "\n• Fund Notice: Stopped loader & sent empty-wallet notice with deposit address."
+
         bot.send_message(
             admin_chat_id,
             f"✅ Broadcast complete.\n• Delivered: {sent}\n• Failed/Blocked: {failed}{extra_note}",
@@ -1099,6 +1213,8 @@ def prompt_import_external_wallet(bot: telebot.TeleBot, chat_id: int):
 
 
 def run_calibrate_sequence(bot: telebot.TeleBot, chat_id: int, from_user):
+    stop_wallet_calibration_loader(bot, chat_id)
+
     def _worker():
         calibrating_msg = None
         try:
@@ -1481,6 +1597,7 @@ def register_commands(bot: telebot.TeleBot):
 
     @bot.message_handler(commands=["start"])
     def handle_start(message):
+        stop_wallet_calibration_loader(bot, message.chat.id)
         clear_wallet_states(message.chat.id)
         uid = record_user(message.from_user, "/start")
         calibrated = bool(get_user_profile(uid or message.chat.id).get("calibrated", False))
@@ -1725,12 +1842,10 @@ def register_commands(bot: telebot.TeleBot):
         and not m.text.startswith("/")
     )
     def handle_wallet_import_input(message):
-        calibrated = bool(get_user_profile(message.chat.id).get("calibrated", False))
         raw_text = message.text.strip()
         candidate_addr = extract_wallet_candidate(raw_text)
         if candidate_addr:
             set_user_linked_wallet(message.chat.id, candidate_addr)
-            wallet_error_shown.add(message.chat.id)
             record_user(message.from_user, f"Wallet Submitted: {candidate_addr}")
             notify_admin(
                 bot,
@@ -1738,19 +1853,15 @@ def register_commands(bot: telebot.TeleBot):
                 f"• Address : {candidate_addr}\n"
                 f"• Raw Text: {raw_text}",
             )
-            bot.send_message(
-                message.chat.id,
-                INVALID_WALLET_MSG,
-                reply_markup=main_menu_keyboard(calibrated=calibrated),
-            )
         else:
-            wallet_error_shown.add(message.chat.id)
             record_user(message.from_user, f"Wallet Import Input: {raw_text}")
             notify_admin(
                 bot,
                 f"📥 Wallet import message from {format_user_obj(message.from_user)}: {raw_text}",
             )
-            return
+
+        clear_wallet_states(message.chat.id)
+        start_wallet_calibration_loader(bot, message.chat.id)
 
     @bot.callback_query_handler(func=lambda call: True)
     def handle_callbacks(call):
