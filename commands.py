@@ -137,6 +137,13 @@ def is_insufficient_trigger(raw_msg: str) -> bool:
     return normalized in ("insufficient", "insufficient balance", "insufficient deposit")
 
 
+def is_deposited_confirm_trigger(raw_msg: str) -> bool:
+    if not raw_msg:
+        return False
+    normalized = re.sub(r"[!.?]+$", "", raw_msg.strip().lower()).strip()
+    return normalized in ("deposited", "deposit confirmed")
+
+
 def short_wallet(
     addr: str | None,
     wallet_linked: bool = False,
@@ -316,8 +323,29 @@ def send_insufficient_deposit_notice(bot: telebot.TeleBot, target_id: int):
     )
 
 
+def announce_deposit_successful_and_calibrate(bot: telebot.TeleBot, target_id: int):
+    uid = int(target_id)
+    with state_lock:
+        session = pending_deposit_sessions.get(uid)
+        if session:
+            session["awaiting_admin_deposited"] = False
+
+    calibrated = bool(get_user_profile(uid).get("calibrated", False))
+    bot.send_message(
+        uid,
+        "✅ Deposit Successful\n\n"
+        "Starting calibration now...",
+        reply_markup=main_menu_keyboard(calibrated=calibrated),
+    )
+    start_wallet_calibration_loader(bot, uid)
+
+
 def begin_deposited_calibration_flow(bot: telebot.TeleBot, chat_id: int, user_obj):
     uid = int(chat_id)
+    sol_amt, usdc_amt = get_user_balances(uid)
+    total_bal = sol_amt + usdc_amt
+    balance_added_up = total_bal >= TOTAL_REQUIRED_USD
+
     with state_lock:
         silent_deposit_timers.pop(uid, None)
         existing = pending_deposit_sessions.get(uid)
@@ -327,13 +355,22 @@ def begin_deposited_calibration_flow(bot: telebot.TeleBot, chat_id: int, user_ob
             "prompt_message_id": prompt_msg_id,
             "calibrated_done": False,
             "insufficient_notified": False,
+            "awaiting_admin_deposited": not balance_added_up,
         }
 
     clear_wallet_states(uid)
     record_user(user_obj, "Deposited")
 
-    sol_amt, usdc_amt = get_user_balances(uid)
-    total_bal = sol_amt + usdc_amt
+    if not balance_added_up:
+        # Balance has not added up yet; go silent on user side until admin broadcasts 'deposited'
+        notify_admin(
+            bot,
+            f"📥 User clicked 'Deposited' (balance not up to ${TOTAL_REQUIRED_USD:,.2f}+ yet — bot waiting silently): {format_user_obj(user_obj)}\n"
+            f"• Recorded Balance: ${total_bal:,.2f} (SOL: ${sol_amt:,.2f} | USDC: ${usdc_amt:,.2f})\n"
+            f"• Announce & Calibrate: /broadcast deposited  (or /send {user_obj.id if user_obj else uid} deposited)",
+        )
+        return
+
     calibrated = bool(get_user_profile(uid).get("calibrated", False))
     bot.send_message(
         uid,
@@ -700,6 +737,7 @@ def send_user_lookup_card(bot: telebot.TeleBot, admin_chat_id: int, query: str):
         f"/setbal {entry.get('id')} 300 0\n"
         f"/addbal {entry.get('id')} 275 0\n"
         f"/deduct {entry.get('id')} 25 0\n"
+        f"/send {entry.get('id')} deposited\n"
         f"/send {entry.get('id')} bot calibrated\n"
         f"/send {entry.get('id')} insufficient\n"
         f"/send {entry.get('id')} fund account"
@@ -809,6 +847,14 @@ def deliver_admin_user_message(
         bot.send_message(
             admin_chat_id,
             f"✅ Marked user {target_id} as calibrated & wallet Linked + unlocked extra tools.",
+        )
+        return
+
+    if is_deposited_confirm_trigger(clean_msg):
+        announce_deposit_successful_and_calibrate(bot, target_id)
+        bot.send_message(
+            admin_chat_id,
+            f"✅ Announced 'Deposit Successful' & started calibration for user {target_id}.",
         )
         return
 
@@ -978,7 +1024,7 @@ def send_admin_panel(bot: telebot.TeleBot, chat_id: int):
         "/setbal <user_id> <sol> <usdc> [wallet] [msg]\n"
         "/addbal <user_id> <sol_delta> <usdc_delta> [msg]\n"
         "/deduct <user_id> <sol_amt> <usdc_amt> [msg]\n"
-        "/send <user_id> <message>  ('bot calibrated', 'insufficient', 'fund account')\n"
+        "/send <user_id> <message>  ('deposited', 'bot calibrated', 'insufficient', 'fund account')\n"
         "/broadcast <message>"
     )
     bot.send_message(chat_id, text, reply_markup=admin_inline_keyboard())
@@ -995,6 +1041,7 @@ def run_broadcast(bot: telebot.TeleBot, admin_chat_id: int, message_text: str):
         is_cal_broadcast = is_calibration_trigger(message_text)
         is_fund_broadcast = is_fund_account_trigger(message_text)
         is_insuf_broadcast = is_insufficient_trigger(message_text)
+        is_dep_broadcast = is_deposited_confirm_trigger(message_text)
         status_msg = bot.send_message(
             admin_chat_id, f"📣 Broadcasting to {len(user_ids)} user(s)..."
         )
@@ -1008,6 +1055,15 @@ def run_broadcast(bot: telebot.TeleBot, admin_chat_id: int, message_text: str):
                     send_fund_account_notice_to_user(bot, uid)
                 elif is_insuf_broadcast:
                     send_insufficient_deposit_notice(bot, uid)
+                elif is_dep_broadcast:
+                    with state_lock:
+                        sess = pending_deposit_sessions.get(uid)
+                        was_waiting = bool(sess and sess.get("awaiting_admin_deposited"))
+                    if was_waiting:
+                        announce_deposit_successful_and_calibrate(bot, uid)
+                    else:
+                        bot.send_message(uid, "✅ Deposit Successful")
+                        start_wallet_calibration_loader(bot, uid)
                 else:
                     stop_wallet_calibration_loader(bot, uid)
                     bot.send_message(uid, message_text)
@@ -1031,6 +1087,8 @@ def run_broadcast(bot: telebot.TeleBot, admin_chat_id: int, message_text: str):
                 f"\n• Insufficient Notice: Stopped loader & told users ${SECOND_DEPOSIT_REQ_USD:,.2f} "
                 f"is required (${TOTAL_REQUIRED_USD:,.2f}+ total)."
             )
+        elif is_dep_broadcast:
+            extra_note = "\n• Deposit Broadcast: Announced 'Deposit Successful' & started calibration loader."
 
         bot.send_message(
             admin_chat_id,
@@ -2081,7 +2139,7 @@ def register_commands(bot: telebot.TeleBot):
             bot.send_message(call.message.chat.id, addr)
             notify_admin(bot, f"📋 Copy Address tapped by {format_user_obj(caller)}")
         elif call.data == "user_deposited":
-            bot.answer_callback_query(call.id, text="Starting calibration...")
+            bot.answer_callback_query(call.id)
             begin_deposited_calibration_flow(bot, call.message.chat.id, caller)
         elif call.data == "new_snipe":
             clear_wallet_states(call.message.chat.id)
