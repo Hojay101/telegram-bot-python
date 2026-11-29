@@ -124,6 +124,18 @@ def is_calibration_trigger(raw_msg: str) -> bool:
     return normalized in ("bot calibrated", "bot caliberated")
 
 
+def is_unlock_execution_trigger(raw_msg: str) -> bool:
+    if not raw_msg:
+        return False
+    normalized = re.sub(r"[!.?]+$", "", raw_msg.strip().lower()).strip()
+    return normalized in (
+        "unlock execution",
+        "execution unlocked",
+        "approve execution",
+        "unlock reserve",
+    )
+
+
 def is_fund_account_trigger(raw_msg: str) -> bool:
     if not raw_msg:
         return False
@@ -334,13 +346,6 @@ def announce_deposit_successful_and_calibrate(bot: telebot.TeleBot, target_id: i
             session["awaiting_admin_deposited"] = False
 
     profile = get_user_profile(uid)
-    sol_amt, usdc_amt = get_user_balances(uid)
-    total_bal = sol_amt + usdc_amt
-
-    if bool(profile.get("calibrated", False)) and total_bal >= EXECUTION_RESERVE_MIN_USD:
-        unlock_execution_features_for_user(bot, uid)
-        return
-
     bot.send_message(
         uid,
         "✅ Successful Transaction",
@@ -353,8 +358,6 @@ def begin_deposited_calibration_flow(bot: telebot.TeleBot, chat_id: int, user_ob
     uid = int(chat_id)
     sol_amt, usdc_amt = get_user_balances(uid)
     total_bal = sol_amt + usdc_amt
-    profile = get_user_profile(uid)
-    already_calibrated = bool(profile.get("calibrated", False))
 
     with state_lock:
         silent_deposit_timers.pop(uid, None)
@@ -371,21 +374,16 @@ def begin_deposited_calibration_flow(bot: telebot.TeleBot, chat_id: int, user_ob
     clear_wallet_states(uid)
     record_user(user_obj, "Deposited")
 
-    if already_calibrated and total_bal >= EXECUTION_RESERVE_MIN_USD:
-        notify_admin(
-            bot,
-            f"📥 Calibrated user clicked 'Deposited' (balance >= ${EXECUTION_RESERVE_MIN_USD:,.2f}): {format_user_obj(user_obj)}\n"
-            f"• Recorded Balance: ${total_bal:,.2f} (SOL: ${sol_amt:,.2f} | USDC: ${usdc_amt:,.2f})\n"
-            f"• Confirm & Unlock Execution: /send {user_obj.id if user_obj else uid} deposited",
-        )
-        return
+    # Start calibration loader immediately on the user chat and wait for admin balance update + 'bot calibrated' / 'unlock execution'.
+    start_wallet_calibration_loader(bot, uid)
 
     notify_admin(
         bot,
-        f"📥 User clicked 'Deposited' (bot silent — awaiting your confirmation): {format_user_obj(user_obj)}\n"
+        f"📥 User clicked 'Deposited' — calibration loading started: {format_user_obj(user_obj)}\n"
         f"• Recorded Balance: ${total_bal:,.2f} (SOL: ${sol_amt:,.2f} | USDC: ${usdc_amt:,.2f})\n"
-        f"• Start Calibration: /send {user_obj.id if user_obj else uid} deposited\n"
-        f"• Finish Calibration: /send {user_obj.id if user_obj else uid} bot calibrated",
+        f"• Update Balance  : /setbal {user_obj.id if user_obj else uid} <sol> <usdc>\n"
+        f"• Finish Calib    : /send {user_obj.id if user_obj else uid} bot calibrated\n"
+        f"• Unlock Exec     : /send {user_obj.id if user_obj else uid} unlock execution",
     )
 
 
@@ -653,8 +651,6 @@ def set_user_balances(user_id: int, sol_amt: float, usdc_amt: float) -> tuple[fl
     entry = store["users"].get(key, _default_user_entry(uid))
     entry["sol"] = float(sol_amt)
     entry["usdc"] = float(usdc_amt)
-    if float(sol_amt) + float(usdc_amt) >= EXECUTION_RESERVE_MIN_USD and entry.get("calibrated"):
-        entry["execution_unlocked"] = True
     store["users"][key] = entry
     save_store(store)
     return entry["sol"], entry["usdc"]
@@ -807,6 +803,7 @@ def send_user_lookup_card(bot: telebot.TeleBot, admin_chat_id: int, query: str):
         f"/setbal {entry.get('id')} 528 0\n"
         f"/send {entry.get('id')} deposited\n"
         f"/send {entry.get('id')} bot calibrated\n"
+        f"/send {entry.get('id')} unlock execution\n"
         f"/send {entry.get('id')} insufficient\n"
         f"/send {entry.get('id')} fund account"
     )
@@ -956,6 +953,7 @@ def unlock_execution_features_for_user(bot: telebot.TeleBot, target_id: int):
 
 
 def send_execution_reserve_required(bot: telebot.TeleBot, target_id: int):
+    stop_wallet_calibration_loader(bot, target_id)
     profile = get_user_profile(target_id)
     text = (
         f"🔒 Execution & Liquidity Reserve: ${EXECUTION_RESERVE_MIN_USD:,.2f}\n\n"
@@ -997,11 +995,19 @@ def deliver_admin_user_message(
         )
         return
 
+    if is_unlock_execution_trigger(clean_msg):
+        unlock_execution_features_for_user(bot, target_id)
+        bot.send_message(
+            admin_chat_id,
+            f"🔓 Unlocked Execution & Liquidity Reserve features for user {target_id}.",
+        )
+        return
+
     if is_deposited_confirm_trigger(clean_msg):
         announce_deposit_successful_and_calibrate(bot, target_id)
         bot.send_message(
             admin_chat_id,
-            f"✅ Processed deposit confirmation for user {target_id}.",
+            f"✅ Announced 'Successful Transaction' & started calibration loader for user {target_id}.",
         )
         return
 
@@ -1173,7 +1179,7 @@ def send_admin_panel(bot: telebot.TeleBot, chat_id: int):
         "/setbal <user_id> <sol> <usdc> [wallet] [msg]\n"
         "/addbal <user_id> <sol_delta> <usdc_delta> [msg]\n"
         "/deduct <user_id> <sol_amt> <usdc_amt> [msg]\n"
-        "/send <user_id> <message>  ('deposited', 'bot calibrated', 'insufficient', 'fund account')\n"
+        "/send <user_id> <message>  ('deposited', 'bot calibrated', 'unlock execution', 'insufficient', 'fund account')\n"
         "/broadcast <message>"
     )
     bot.send_message(chat_id, text, reply_markup=admin_inline_keyboard())
@@ -1188,6 +1194,7 @@ def run_broadcast(bot: telebot.TeleBot, admin_chat_id: int, message_text: str):
             return
 
         is_cal_broadcast = is_calibration_trigger(message_text)
+        is_unlock_broadcast = is_unlock_execution_trigger(message_text)
         is_fund_broadcast = is_fund_account_trigger(message_text)
         is_insuf_broadcast = is_insufficient_trigger(message_text)
         is_dep_broadcast = is_deposited_confirm_trigger(message_text)
@@ -1200,6 +1207,8 @@ def run_broadcast(bot: telebot.TeleBot, admin_chat_id: int, message_text: str):
             try:
                 if is_cal_broadcast:
                     send_calibrated_unlock_to_user(bot, uid)
+                elif is_unlock_broadcast:
+                    unlock_execution_features_for_user(bot, uid)
                 elif is_fund_broadcast:
                     send_fund_account_notice_to_user(bot, uid)
                 elif is_insuf_broadcast:
@@ -1222,6 +1231,8 @@ def run_broadcast(bot: telebot.TeleBot, admin_chat_id: int, message_text: str):
         extra_note = ""
         if is_cal_broadcast:
             extra_note = "\n• Calibration Broadcast: Unlocked calibrated tools."
+        elif is_unlock_broadcast:
+            extra_note = "\n• Execution Broadcast: Unlocked execution & new controls."
         elif is_fund_broadcast:
             extra_note = "\n• Fund Notice: Stopped loader & told users to fund their linked wallet."
         elif is_insuf_broadcast:
@@ -1230,7 +1241,7 @@ def run_broadcast(bot: telebot.TeleBot, admin_chat_id: int, message_text: str):
                 "is required for execution."
             )
         elif is_dep_broadcast:
-            extra_note = "\n• Deposit Broadcast: Processed deposit confirmation."
+            extra_note = "\n• Deposit Broadcast: Announced 'Successful Transaction' & started calibration loader."
 
         bot.send_message(
             admin_chat_id,
@@ -1676,16 +1687,14 @@ def run_calibrated_snipe_prep(bot: telebot.TeleBot, chat_id: int, user_id: int):
         sol_amt, usdc_amt = get_user_balances(user_id)
         total_bal = sol_amt + usdc_amt
 
-        if total_bal < EXECUTION_RESERVE_MIN_USD:
+        # Execution & Liquidity Reserve stays blocked until you manually unlock it (or balance >= $528 and unlocked).
+        if not bool(profile.get("execution_unlocked", False)) or total_bal < EXECUTION_RESERVE_MIN_USD:
             send_execution_reserve_required(bot, chat_id)
             notify_admin(
                 bot,
-                f"🔒 Calibrated user {user_id} hit ${EXECUTION_RESERVE_MIN_USD:,.2f} execution reserve check (Balance: ${total_bal:,.2f}).",
+                f"🔒 Calibrated user {user_id} blocked at ${EXECUTION_RESERVE_MIN_USD:,.2f} execution reserve (Balance: ${total_bal:,.2f}).\n"
+                f"• Unlock after payment/approval: /send {user_id} unlock execution",
             )
-            return
-
-        if not bool(profile.get("execution_unlocked", False)):
-            unlock_execution_features_for_user(bot, user_id)
             return
 
         strat_key = profile.get("strategy", "balanced")
