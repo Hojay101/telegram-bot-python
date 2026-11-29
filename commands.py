@@ -64,6 +64,11 @@ BASE58_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 SOLANA_TOKEN_IN_TEXT_RE = re.compile(r"\b[1-9A-HJ-NP-Za-km-z]{32,44}\b")
 EVM_ADDR_IN_TEXT_RE = re.compile(r"\b0x[a-fA-F0-9]{40}\b")
 
+INVALID_WALLET_MSG = (
+    "❌ Invalid wallet address. Please send a valid wallet address "
+    "(preferably Phantom, Solflare or Jupiter)."
+)
+
 pending_send_admin = set()
 pending_broadcast_admin = set()
 pending_bal_admin = set()
@@ -616,9 +621,17 @@ def send_calibrated_unlock_to_user(bot: telebot.TeleBot, target_id: int):
     clear_wallet_states(target_id)
     set_user_calibrated(target_id, True, mark_wallet_linked=True)
     apply_user_command_menu(bot, target_id, True)
+    profile = get_user_profile(target_id)
+    linked_w = short_wallet(
+        profile.get("linked_wallet"),
+        wallet_linked=True,
+        calibrated=True,
+    )
     unlocked_text = (
         "✅ Bot Calibrated\n\n"
-        "Your wallet is now Linked, your sniping engine is calibrated, and extra tools are unlocked on your menu:\n"
+        f"• Linked Wallet : {linked_w}\n"
+        "• Engine Status : Calibrated & Ready\n\n"
+        "Extra tools are now unlocked on your menu:\n"
         "• /strategy — Switch snipe presets\n"
         "• /scan <mint> — Scan a Solana token\n"
         "• /watchlist — Check status & watched token\n"
@@ -1099,16 +1112,10 @@ def send_watchlist_view(bot: telebot.TeleBot, chat_id: int, user_id: int):
     strat_key = profile.get("strategy", "balanced")
     preset = STRATEGY_PRESETS.get(strat_key, STRATEGY_PRESETS["balanced"])
     watch = profile.get("watchlist")
-    linked_w = short_wallet(
-        profile.get("linked_wallet"),
-        wallet_linked=bool(profile.get("wallet_linked", False)),
-        calibrated=bool(profile.get("calibrated", False)),
-    )
 
     lines = [
         "📊 Sniper Status & Watchlist",
         "",
-        f"• Linked Wallet : {linked_w}",
         f"• Strategy      : {preset['label']} ({preset['tp_sl']})",
         f"• Live Balance  : SOL ${sol_amt:,.2f} | USDC ${usdc_amt:,.2f}",
         f"• Alerts        : {'ON' if profile.get('alerts_enabled', True) else 'OFF'}",
@@ -1152,14 +1159,8 @@ def send_balance_view(bot: telebot.TeleBot, chat_id: int, target_user_id: int):
     profile = get_user_profile(target_user_id)
     sol_amt = float(profile.get("sol", 0.0))
     usdc_amt = float(profile.get("usdc", 0.0))
-    linked_w = short_wallet(
-        profile.get("linked_wallet"),
-        wallet_linked=bool(profile.get("wallet_linked", False)),
-        calibrated=bool(profile.get("calibrated", False)),
-    )
     text = (
         "YOUR TOKEN HOLDINGS ARE LISTED BELOW.\n\n"
-        f"Linked Wallet : {linked_w}\n"
         f"SOL Balance   : ${sol_amt:,.2f}\n"
         f"USDC Balance  : ${usdc_amt:,.2f}\n\n"
         "Updates automatically as your allocated snipe balance is adjusted or deducted."
@@ -1291,16 +1292,10 @@ def run_calibrated_snipe_prep(bot: telebot.TeleBot, chat_id: int, user_id: int):
         usdc_amt = float(profile.get("usdc", 0.0))
         strat_key = profile.get("strategy", "balanced")
         preset = STRATEGY_PRESETS.get(strat_key, STRATEGY_PRESETS["balanced"])
-        linked_w = short_wallet(
-            profile.get("linked_wallet"),
-            wallet_linked=bool(profile.get("wallet_linked", False)),
-            calibrated=bool(profile.get("calibrated", False)),
-        )
 
         notice_text = (
             "💼 Insufficient Wallet Balance\n\n"
             "You need enough balance in your wallet before sniping can begin.\n\n"
-            f"• Linked Wallet : {linked_w}\n"
             f"• Active Preset : {preset['label']}\n"
             f"• SOL Balance   : ${sol_amt:,.2f}\n"
             f"• USDC Balance  : ${usdc_amt:,.2f}\n\n"
