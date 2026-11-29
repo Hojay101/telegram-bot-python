@@ -1191,8 +1191,7 @@ def send_calibration_required(bot: telebot.TeleBot, chat_id: int):
     calibrated = bool(get_user_profile(chat_id).get("calibrated", False))
     text = (
         "⚠️ Calibration Required\n\n"
-        "Sniping cannot start yet. Please send /calibrate to calibrate before sniping.\n"
-        "Don't have a wallet to link yet? Use /nowallet for manual top-up."
+        "Sniping cannot start yet. Please send /calibrate to calibrate before sniping."
     )
     bot.send_message(chat_id, text, reply_markup=main_menu_keyboard(calibrated=calibrated))
 
@@ -1204,7 +1203,7 @@ def prompt_import_external_wallet(bot: telebot.TeleBot, chat_id: int):
     text = (
         "Import External Wallet\n\n"
         "Send your wallet address (preferably Phantom, Solflare or Jupiter) to link it.\n\n"
-        "Don't have a wallet address to link yet? Use /nowallet to top up manually before calibrating.\n\n"
+        "Don't have a wallet to link yet? Use /nowallet for manual top-up.\n\n"
         "🛡️ PROTECTED BY PRIVY.IO"
     )
     bot.send_message(chat_id, text, reply_markup=main_menu_keyboard(calibrated=calibrated))
@@ -1216,10 +1215,11 @@ def prompt_manual_topup_no_wallet(bot: telebot.TeleBot, chat_id: int):
     pending_manual_topup.add(chat_id)
     text = (
         "No External Wallet — Manual Top-Up\n\n"
-        "If you don't have a wallet to link yet, you can top up your bot balance manually "
-        "before calibration.\n\n"
+        "Because no external wallet is linked yet to verify live funds or execution readiness, "
+        "topping up your bot balance first gives the sniping engine a confirmed balance to "
+        "calibrate against and cover execution readiness before live entries are enabled.\n\n"
         "1. Send your top-up / payment details here (or tap Deposit USDC/SOL to view the deposit address).\n"
-        "2. Once the transaction is confirmed, calibration will be enabled."
+        "2. Once your balance is confirmed, calibration will be enabled."
     )
     bot.send_message(chat_id, text, reply_markup=main_menu_keyboard(calibrated=calibrated))
 
@@ -1257,7 +1257,7 @@ def run_calibrate_sequence(bot: telebot.TeleBot, chat_id: int, from_user):
             "❌ Calibration Failed\n\n"
             "You need to link your wallet before calibrating, "
             "preferably Phantom, Solflare or Jupiter.\n\n"
-            "Don't have a wallet to link yet? Send /nowallet to top up your bot balance manually first.\n\n"
+            "Don't have a wallet to link yet? Use /nowallet for manual top-up.\n\n"
             "🛡️ PROTECTED BY PRIVY.IO"
         )
         bot.send_message(
