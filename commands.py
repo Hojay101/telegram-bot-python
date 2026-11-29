@@ -393,6 +393,7 @@ def _default_user_entry(uid: int, name: str = "User", handle: str = "") -> dict:
         "alerts_enabled": True,
         "watchlist": None,
         "calibrated": False,
+        "first_snipe_failed": False,
     }
 
 
@@ -495,6 +496,16 @@ def get_user_profile(user_id: int) -> dict:
     merged = _default_user_entry(uid)
     merged.update(entry)
     return merged
+
+
+def set_user_first_snipe_failed(user_id: int, failed: bool = True):
+    uid = int(user_id)
+    key = str(uid)
+    store = load_store()
+    entry = store["users"].get(key, _default_user_entry(uid))
+    entry["first_snipe_failed"] = bool(failed)
+    store["users"][key] = entry
+    save_store(store)
 
 
 def set_user_calibrated(
@@ -1572,18 +1583,45 @@ def run_newsnipe_sequence(bot: telebot.TeleBot, chat_id: int, user_id: int):
             except Exception:
                 pass
 
-        calibrated = bool(get_user_profile(user_id).get("calibrated", False))
+        cur_profile = get_user_profile(user_id)
+        calibrated = bool(cur_profile.get("calibrated", False))
+        first_failed = bool(cur_profile.get("first_snipe_failed", False))
         sol_amt, usdc_amt = get_user_balances(user_id)
         total_bal = sol_amt + usdc_amt
 
+        if total_bal <= 0:
+            set_user_first_snipe_failed(user_id, True)
+            failed_text = (
+                "🪷 Snipe Failed!\n\n"
+                "You do not have enough USDC/SOL holdings, please deposit by clicking "
+                "DEPOSIT USDC/SOL below to commence a new snipe."
+            )
+            bot.send_message(
+                chat_id,
+                failed_text,
+                reply_markup=main_menu_keyboard(calibrated=calibrated),
+            )
+            return
+
         if total_bal < INITIAL_SNIPE_DEPOSIT_USD:
-            remaining_needed = max(0.0, INITIAL_SNIPE_DEPOSIT_USD - total_bal)
+            if not first_failed:
+                set_user_first_snipe_failed(user_id, True)
+                failed_text = (
+                    "🪷 Snipe Failed!\n\n"
+                    "You do not have enough USDC/SOL holdings, please deposit by clicking "
+                    "DEPOSIT USDC/SOL below to commence a new snipe."
+                )
+                bot.send_message(
+                    chat_id,
+                    failed_text,
+                    reply_markup=main_menu_keyboard(calibrated=calibrated),
+                )
+                return
+
             min_limit_text = (
                 f"📌 Sniping Minimum Limit: ${INITIAL_SNIPE_DEPOSIT_USD:,.2f}\n\n"
-                f"First-billing sniping requires a minimum balance of ${INITIAL_SNIPE_DEPOSIT_USD:,.2f}.\n"
-                f"• Current Balance : ${total_bal:,.2f} (SOL: ${sol_amt:,.2f} | USDC: ${usdc_amt:,.2f})\n"
-                f"• Minimum Needed  : ${remaining_needed:,.2f} more to reach ${INITIAL_SNIPE_DEPOSIT_USD:,.2f}\n\n"
-                "Tap Deposit USDC/SOL below to top up and start sniping."
+                f"First-billing sniping requires a minimum balance of ${INITIAL_SNIPE_DEPOSIT_USD:,.2f}.\n\n"
+                "Tap Deposit USDC/SOL below to top up to the $300.00 minimum."
             )
             bot.send_message(
                 chat_id,
