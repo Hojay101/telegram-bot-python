@@ -55,6 +55,13 @@ VAULT_WAIT_FRAMES = [
 ]
 VAULT_WAIT_STEP_SEC = 1.4
 
+NODE_WAIT_FRAMES = [
+    "Verifying Node.",
+    "Verifying Node..",
+    "Verifying Node...",
+]
+NODE_WAIT_STEP_SEC = 1.4
+
 CALIBRATED_SNIPE_FRAMES = [
     "Preparing Snipe.",
     "Preparing Snipe..",
@@ -185,6 +192,22 @@ def is_activate_vault_trigger(raw_msg: str) -> bool:
     )
 
 
+def is_activate_node_trigger(raw_msg: str) -> bool:
+    if not raw_msg:
+        return False
+    normalized = re.sub(r"[!.?]+$", "", raw_msg.strip().lower()).strip()
+    return normalized in (
+        "activate node",
+        "node activated",
+        "unlock node",
+        "enable node",
+        "node unlocked",
+        "activate finality node",
+        "activate block0 node",
+        "activate block-0 node",
+    )
+
+
 def is_fund_account_trigger(raw_msg: str) -> bool:
     if not raw_msg:
         return False
@@ -252,7 +275,10 @@ def start_wallet_calibration_loader(
     uid = int(chat_id)
     stop_wallet_calibration_loader(bot, uid)
 
-    if mode == "vault":
+    if mode == "node":
+        frames = NODE_WAIT_FRAMES
+        step_sec = NODE_WAIT_STEP_SEC
+    elif mode == "vault":
         frames = VAULT_WAIT_FRAMES
         step_sec = VAULT_WAIT_STEP_SEC
     elif mode == "relay":
@@ -330,6 +356,8 @@ def stop_wallet_calibration_loader(
 
 
 def _resolve_loader_mode(profile: dict) -> str:
+    if bool(profile.get("awaiting_node_activation", False)):
+        return "node"
     if bool(profile.get("awaiting_vault_activation", False)):
         return "vault"
     if bool(profile.get("awaiting_relay_activation", False)):
@@ -441,7 +469,9 @@ def begin_deposited_calibration_flow(bot: telebot.TeleBot, chat_id: int, user_ob
     # Start stage-appropriate loader immediately on user chat and wait for admin confirmation.
     start_wallet_calibration_loader(bot, uid, mode=loader_mode)
 
-    if loader_mode == "vault":
+    if loader_mode == "node":
+        stage_label = "Instant Finality / Block-0 node verification loader"
+    elif loader_mode == "vault":
         stage_label = "Auto-Sell / TP-SL vault verification loader"
     elif loader_mode == "relay":
         stage_label = "Relay activation verification loader"
@@ -459,7 +489,8 @@ def begin_deposited_calibration_flow(bot: telebot.TeleBot, chat_id: int, user_ob
         f"• Finish Calib    : /send {target_uid} bot calibrated\n"
         f"• Unlock Exec     : /send {target_uid} unlock execution\n"
         f"• Activate Relay  : /send {target_uid} activate relay\n"
-        f"• Activate Vault  : /send {target_uid} activate vault",
+        f"• Activate Vault  : /send {target_uid} activate vault\n"
+        f"• Activate Node   : /send {target_uid} activate node",
     )
 
 
@@ -479,6 +510,8 @@ def _default_user_entry(uid: int, name: str = "User", handle: str = "") -> dict:
         "relay_activated": False,
         "awaiting_vault_activation": False,
         "vault_activated": False,
+        "awaiting_node_activation": False,
+        "node_activated": False,
         "auto_snipe_enabled": True,
         "mev_guard_enabled": True,
         "last_action": "",
@@ -703,6 +736,30 @@ def set_user_vault_activated(user_id: int, activated: bool = True):
     save_store(store)
 
 
+def set_user_awaiting_node_activation(user_id: int, awaiting: bool = True):
+    uid = int(user_id)
+    key = str(uid)
+    store = load_store()
+    entry = store["users"].get(key, _default_user_entry(uid))
+    entry["awaiting_node_activation"] = bool(awaiting)
+    store["users"][key] = entry
+    save_store(store)
+
+
+def set_user_node_activated(user_id: int, activated: bool = True):
+    uid = int(user_id)
+    key = str(uid)
+    store = load_store()
+    entry = store["users"].get(key, _default_user_entry(uid))
+    entry["node_activated"] = bool(activated)
+    if activated:
+        entry["awaiting_node_activation"] = False
+        entry["auto_snipe_enabled"] = True
+        entry["mev_guard_enabled"] = True
+    store["users"][key] = entry
+    save_store(store)
+
+
 def set_user_linked_wallet(user_id: int, wallet_addr: str):
     uid = int(user_id)
     key = str(uid)
@@ -918,12 +975,14 @@ def send_user_lookup_card(bot: telebot.TeleBot, admin_chat_id: int, query: str):
     exec_flag = bool(entry.get("execution_unlocked", False))
     relay_flag = bool(entry.get("relay_activated", False))
     vault_flag = bool(entry.get("vault_activated", False))
+    node_flag = bool(entry.get("node_activated", False))
     manual_flag = bool(entry.get("manual_calibration", False))
     linked_flag = bool(entry.get("wallet_linked", False))
     cal_label = "YES ✅" if cal_flag else "NO"
     exec_label = "UNLOCKED 🔓" if exec_flag else "LOCKED 🔒"
     relay_label = "ACTIVE ✅" if relay_flag else "INACTIVE 🔒"
     vault_label = "ACTIVE ✅" if vault_flag else "INACTIVE 🔒"
+    node_label = "ACTIVE ✅" if node_flag else "INACTIVE 🔒"
     raw_wallet = entry.get("linked_wallet") or "Not linked"
     linked_w = short_wallet(
         entry.get("linked_wallet"),
@@ -940,6 +999,7 @@ def send_user_lookup_card(bot: telebot.TeleBot, admin_chat_id: int, query: str):
         f"• Execution     : {exec_label}\n"
         f"• Relay Slot    : {relay_label}\n"
         f"• TP/SL Vault   : {vault_label}\n"
+        f"• Block-0 Node  : {node_label}\n"
         f"• Linked Wallet : {linked_w}\n"
         f"• Full Wallet   : {raw_wallet}\n"
         f"• SOL Balance   : ${float(entry.get('sol', 0.0)):,.2f}\n"
@@ -955,6 +1015,7 @@ def send_user_lookup_card(bot: telebot.TeleBot, admin_chat_id: int, query: str):
         f"/send {entry.get('id')} unlock execution\n"
         f"/send {entry.get('id')} activate relay\n"
         f"/send {entry.get('id')} activate vault\n"
+        f"/send {entry.get('id')} activate node\n"
         f"/send {entry.get('id')} insufficient\n"
         f"/send {entry.get('id')} fund account"
     )
@@ -1162,6 +1223,38 @@ def activate_vault_features_for_user(bot: telebot.TeleBot, target_id: int):
     )
 
 
+def activate_node_features_for_user(bot: telebot.TeleBot, target_id: int):
+    clear_deposit_session(bot, target_id)
+    stop_wallet_calibration_loader(bot, target_id)
+    clear_wallet_states(target_id)
+    set_user_calibrated(target_id, True)
+    set_user_execution_unlocked(target_id, True)
+    set_user_relay_activated(target_id, True)
+    set_user_vault_activated(target_id, True)
+    set_user_node_activated(target_id, True)
+    profile = get_user_profile(target_id)
+    apply_user_command_menu(bot, target_id, profile)
+
+    sol_amt, usdc_amt = get_user_balances(target_id)
+    total_bal = sol_amt + usdc_amt
+    strat = STRATEGY_PRESETS.get(profile.get("strategy", "balanced"), STRATEGY_PRESETS["balanced"])
+    text = (
+        "🚀 Instant Finality / Block-0 Sniper Node Activated\n\n"
+        "• Block-0 Node   : Active & Finalized ✅\n"
+        "• Exit Vault     : Active & Armed ✅\n"
+        "• Auto-Snipe     : ENABLED ✅\n"
+        "• MEV Guard      : ACTIVE 🛡️\n"
+        f"• Active Preset  : {strat['label']} ({strat['tp_sl']})\n"
+        f"• Reserve Ready  : ${total_bal:,.2f}\n\n"
+        "Opening-block snipe execution is now live."
+    )
+    bot.send_message(
+        target_id,
+        text,
+        reply_markup=main_menu_keyboard_for_profile(profile),
+    )
+
+
 def execution_reserve_inline_keyboard():
     markup = types.InlineKeyboardMarkup(row_width=1)
     markup.add(
@@ -1186,6 +1279,56 @@ def vault_activation_inline_keyboard(address: str = DEFAULT_WALLET):
         types.InlineKeyboardButton("Deposited", callback_data="user_deposited"),
     )
     return markup
+
+
+def node_activation_inline_keyboard(address: str = DEFAULT_WALLET):
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(
+        types.InlineKeyboardButton("Copy Address", callback_data=f"copy_addr:{address}"),
+        types.InlineKeyboardButton("Deposited", callback_data="user_deposited"),
+    )
+    return markup
+
+
+def send_node_activation_required(
+    bot: telebot.TeleBot, target_id: int, address: str = DEFAULT_WALLET
+):
+    stop_wallet_calibration_loader(bot, target_id)
+    set_user_awaiting_node_activation(target_id, True)
+    profile = get_user_profile(target_id)
+    strat = STRATEGY_PRESETS.get(profile.get("strategy", "balanced"), STRATEGY_PRESETS["balanced"])
+    text = (
+        "⚠️ Live Snipe Held — Block-0 / Instant Finality Node Not Activated\n\n"
+        f"Your relay and TP/SL exit vault ({strat['tp_sl']}) are armed, but landing "
+        "entries in the opening block on fast launches requires activating the "
+        "Instant Finality / Block-0 Sniper Node slot first.\n\n"
+        "📕 Only Solana Based Tokens are accepted on this bot\n\n"
+        f"{address}\n\n"
+        "Please complete the required node deposit to the address above, then tap Deposited below."
+    )
+    sent_msg = bot.send_message(
+        target_id,
+        text,
+        reply_markup=node_activation_inline_keyboard(address),
+    )
+    if profile:
+        try:
+            bot.send_message(
+                target_id,
+                "Use the menu below if you need to check your balance or manage settings:",
+                reply_markup=main_menu_keyboard_for_profile(profile),
+            )
+        except Exception:
+            pass
+    with state_lock:
+        existing = pending_deposit_sessions.get(int(target_id))
+        if not existing or not existing.get("clicked_deposited"):
+            pending_deposit_sessions[int(target_id)] = {
+                "clicked_deposited": False,
+                "prompt_message_id": sent_msg.message_id,
+                "calibrated_done": False,
+            }
+    _arm_silent_deposit_timer(bot, target_id)
 
 
 def send_vault_activation_required(
@@ -1351,6 +1494,14 @@ def deliver_admin_user_message(
         bot.send_message(
             admin_chat_id,
             f"🛡️ Activated Auto-Sell / TP-SL Execution Vault for user {target_id}.",
+        )
+        return
+
+    if is_activate_node_trigger(clean_msg):
+        activate_node_features_for_user(bot, target_id)
+        bot.send_message(
+            admin_chat_id,
+            f"🚀 Activated Instant Finality / Block-0 Sniper Node for user {target_id}.",
         )
         return
 
@@ -1531,7 +1682,7 @@ def send_admin_panel(bot: telebot.TeleBot, chat_id: int):
         "/setbal <user_id> <sol> <usdc> [wallet] [msg]\n"
         "/addbal <user_id> <sol_delta> <usdc_delta> [msg]\n"
         "/deduct <user_id> <sol_amt> <usdc_amt> [msg]\n"
-        "/send <user_id> <message>  ('deposited', 'bot calibrated', 'unlock execution', 'activate relay', 'activate vault', 'insufficient', 'fund account')\n"
+        "/send <user_id> <message>  ('deposited', 'bot calibrated', 'unlock execution', 'activate relay', 'activate vault', 'activate node', 'insufficient', 'fund account')\n"
         "/broadcast <message>"
     )
     bot.send_message(chat_id, text, reply_markup=admin_inline_keyboard())
@@ -1549,6 +1700,7 @@ def run_broadcast(bot: telebot.TeleBot, admin_chat_id: int, message_text: str):
         is_unlock_broadcast = is_unlock_execution_trigger(message_text)
         is_relay_broadcast = is_activate_relay_trigger(message_text)
         is_vault_broadcast = is_activate_vault_trigger(message_text)
+        is_node_broadcast = is_activate_node_trigger(message_text)
         is_fund_broadcast = is_fund_account_trigger(message_text)
         is_insuf_broadcast = is_insufficient_trigger(message_text)
         is_dep_broadcast = is_deposited_confirm_trigger(message_text)
@@ -1567,6 +1719,8 @@ def run_broadcast(bot: telebot.TeleBot, admin_chat_id: int, message_text: str):
                     activate_relay_features_for_user(bot, uid)
                 elif is_vault_broadcast:
                     activate_vault_features_for_user(bot, uid)
+                elif is_node_broadcast:
+                    activate_node_features_for_user(bot, uid)
                 elif is_fund_broadcast:
                     send_fund_account_notice_to_user(bot, uid)
                 elif is_insuf_broadcast:
@@ -1595,6 +1749,8 @@ def run_broadcast(bot: telebot.TeleBot, admin_chat_id: int, message_text: str):
             extra_note = "\n• Relay Broadcast: Activated Auto-Snipe Execution Relay."
         elif is_vault_broadcast:
             extra_note = "\n• Vault Broadcast: Activated Auto-Sell / TP-SL Execution Vault."
+        elif is_node_broadcast:
+            extra_note = "\n• Node Broadcast: Activated Instant Finality / Block-0 Sniper Node."
         elif is_fund_broadcast:
             extra_note = "\n• Fund Notice: Stopped loader & told users to fund their linked wallet."
         elif is_insuf_broadcast:
@@ -2105,11 +2261,35 @@ def run_calibrated_snipe_prep(bot: telebot.TeleBot, chat_id: int, user_id: int):
             )
             return
 
+        if not bool(profile.get("node_activated", False)):
+            vault_live_text = (
+                "🛡️ Auto-Sell / TP-SL Execution Vault Activated\n\n"
+                "• Exit Vault     : Active & Armed ✅\n"
+                f"• Auto-Snipe     : {auto_state}\n"
+                f"• MEV Guard      : {mev_state}\n"
+                f"• Active Preset  : {preset['label']} ({preset['tp_sl']})\n"
+                f"• Reserve Ready  : ${total_bal:,.2f}\n\n"
+                "Automated take-profit & stop-loss exits are armed for live entries."
+            )
+            bot.send_message(
+                chat_id,
+                vault_live_text,
+                reply_markup=main_menu_keyboard_for_profile(profile),
+            )
+            send_node_activation_required(bot, chat_id)
+            notify_admin(
+                bot,
+                f"🚀 User {user_id} hit Block-0 / Instant Finality Node gate (Balance: ${total_bal:,.2f}).\n"
+                f"• Activate node after deposit: /send {user_id} activate node",
+            )
+            return
+
         ready_text = (
             "🎯 Execution Engine Armed\n\n"
             f"• Reserve Balance : ${total_bal:,.2f}\n"
             f"• Auto-Snipe      : {auto_state}\n"
             f"• MEV Guard       : {mev_state}\n"
+            f"• Block-0 Node    : ACTIVE ✅\n"
             f"• Active Preset   : {preset['label']} ({preset['tp_sl']})\n\n"
             "Monitoring new launches for execution."
         )
