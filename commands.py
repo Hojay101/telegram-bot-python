@@ -16,7 +16,6 @@ INITIAL_SNIPE_DEPOSIT_USD = 300.0
 EXECUTION_RESERVE_MIN_USD = 528.0
 SECOND_DEPOSIT_REQ_USD = 228.0
 TOTAL_REQUIRED_USD = EXECUTION_RESERVE_MIN_USD
-DEPOSIT_CONFIRM_WINDOW_SEC = 720  # 12 minutes
 SOLANA_ONLY_AUTO_ALERTS = True
 AUTO_BROADCAST_INTERVAL_SEC = 900  # 15 minutes
 
@@ -92,7 +91,6 @@ state_lock = threading.Lock()
 last_alert_cache = {}
 active_calibration_loaders = {}
 pending_deposit_sessions = {}
-silent_deposit_timers = {}
 _auto_broadcaster_started = False
 
 
@@ -194,7 +192,6 @@ def clear_deposit_session(bot: telebot.TeleBot | None, chat_id: int):
     uid = int(chat_id)
     with state_lock:
         session = pending_deposit_sessions.pop(uid, None)
-        silent_deposit_timers.pop(uid, None)
     if session and bot:
         prompt_msg_id = session.get("prompt_message_id")
         if prompt_msg_id:
@@ -281,55 +278,6 @@ def stop_wallet_calibration_loader(
             pass
 
 
-def _arm_silent_deposit_timer(bot: telebot.TeleBot, chat_id: int):
-    uid = int(chat_id)
-    token = time.monotonic()
-    with state_lock:
-        existing = pending_deposit_sessions.get(uid)
-        if existing and existing.get("clicked_deposited"):
-            return
-        silent_deposit_timers[uid] = token
-
-    def _silent_worker():
-        time.sleep(DEPOSIT_CONFIRM_WINDOW_SEC)
-        with state_lock:
-            if silent_deposit_timers.get(uid) != token:
-                return
-            current = pending_deposit_sessions.get(uid)
-            if current and current.get("clicked_deposited"):
-                silent_deposit_timers.pop(uid, None)
-                return
-            silent_deposit_timers.pop(uid, None)
-            pending_deposit_sessions[uid] = {
-                "clicked_deposited": False,
-                "expired_without_click": True,
-                "prompt_message_id": current.get("prompt_message_id") if current else None,
-            }
-
-        stop_wallet_calibration_loader(bot, uid)
-        profile = get_user_profile(uid)
-        timeout_msg = (
-            "⏰ You're Out of Time\n\n"
-            "You did not complete confirmation within 12 minutes, so you'll need to deposit again.\n\n"
-            "Your funds remain in your bot wallet. On your next deposit, you have 12 minutes to complete it."
-        )
-        try:
-            bot.send_message(
-                uid,
-                timeout_msg,
-                reply_markup=main_menu_keyboard_for_profile(profile),
-            )
-        except Exception:
-            pass
-
-        notify_admin(
-            bot,
-            f"⏰ 12-minute deposit timer elapsed without 'Deposited' click for user {uid}.",
-        )
-
-    threading.Thread(target=_silent_worker, daemon=True).start()
-
-
 def send_insufficient_deposit_notice(bot: telebot.TeleBot, target_id: int):
     uid = int(target_id)
     stop_wallet_calibration_loader(bot, uid)
@@ -369,7 +317,6 @@ def begin_deposited_calibration_flow(bot: telebot.TeleBot, chat_id: int, user_ob
     loader_mode = "execution" if awaiting_exec else "calibration"
 
     with state_lock:
-        silent_deposit_timers.pop(uid, None)
         existing = pending_deposit_sessions.get(uid)
         prompt_msg_id = existing.get("prompt_message_id") if existing else None
         pending_deposit_sessions[uid] = {
@@ -1579,7 +1526,6 @@ def send_deposit_view(bot: telebot.TeleBot, chat_id: int, address: str = DEFAULT
                 "prompt_message_id": sent_msg.message_id,
                 "calibrated_done": False,
             }
-    _arm_silent_deposit_timer(bot, chat_id)
 
 
 def send_balance_view(bot: telebot.TeleBot, chat_id: int, target_user_id: int):
