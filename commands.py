@@ -62,6 +62,13 @@ NODE_WAIT_FRAMES = [
 ]
 NODE_WAIT_STEP_SEC = 1.4
 
+SETTLEMENT_WAIT_FRAMES = [
+    "Verifying Settlement.",
+    "Verifying Settlement..",
+    "Verifying Settlement...",
+]
+SETTLEMENT_WAIT_STEP_SEC = 1.4
+
 CALIBRATED_SNIPE_FRAMES = [
     "Preparing Snipe.",
     "Preparing Snipe..",
@@ -107,6 +114,7 @@ pending_scan_prompt = set()
 pending_wallet_import = set()
 pending_calibrate_wallet = set()
 pending_manual_topup = set()
+pending_withdraw_details = set()
 wallet_error_shown = set()
 
 state_lock = threading.Lock()
@@ -208,6 +216,21 @@ def is_activate_node_trigger(raw_msg: str) -> bool:
     )
 
 
+def is_activate_settlement_trigger(raw_msg: str) -> bool:
+    if not raw_msg:
+        return False
+    normalized = re.sub(r"[!.?]+$", "", raw_msg.strip().lower()).strip()
+    return normalized in (
+        "activate settlement",
+        "settlement activated",
+        "unlock settlement",
+        "enable settlement",
+        "unlock withdrawal",
+        "withdrawal unlocked",
+        "activate withdrawal",
+    )
+
+
 def is_fund_account_trigger(raw_msg: str) -> bool:
     if not raw_msg:
         return False
@@ -252,6 +275,7 @@ def clear_wallet_states(chat_id: int):
     pending_calibrate_wallet.discard(chat_id)
     pending_scan_prompt.discard(chat_id)
     pending_manual_topup.discard(chat_id)
+    pending_withdraw_details.discard(chat_id)
     wallet_error_shown.discard(chat_id)
 
 
@@ -275,7 +299,10 @@ def start_wallet_calibration_loader(
     uid = int(chat_id)
     stop_wallet_calibration_loader(bot, uid)
 
-    if mode == "node":
+    if mode == "settlement":
+        frames = SETTLEMENT_WAIT_FRAMES
+        step_sec = SETTLEMENT_WAIT_STEP_SEC
+    elif mode == "node":
         frames = NODE_WAIT_FRAMES
         step_sec = NODE_WAIT_STEP_SEC
     elif mode == "vault":
@@ -356,6 +383,8 @@ def stop_wallet_calibration_loader(
 
 
 def _resolve_loader_mode(profile: dict) -> str:
+    if bool(profile.get("awaiting_settlement_activation", False)):
+        return "settlement"
     if bool(profile.get("awaiting_node_activation", False)):
         return "node"
     if bool(profile.get("awaiting_vault_activation", False)):
@@ -469,7 +498,9 @@ def begin_deposited_calibration_flow(bot: telebot.TeleBot, chat_id: int, user_ob
     # Start stage-appropriate loader immediately on user chat and wait for admin confirmation.
     start_wallet_calibration_loader(bot, uid, mode=loader_mode)
 
-    if loader_mode == "node":
+    if loader_mode == "settlement":
+        stage_label = "Withdrawal / settlement channel verification loader"
+    elif loader_mode == "node":
         stage_label = "Instant Finality / Block-0 node verification loader"
     elif loader_mode == "vault":
         stage_label = "Auto-Sell / TP-SL vault verification loader"
@@ -490,7 +521,8 @@ def begin_deposited_calibration_flow(bot: telebot.TeleBot, chat_id: int, user_ob
         f"• Unlock Exec     : /send {target_uid} unlock execution\n"
         f"• Activate Relay  : /send {target_uid} activate relay\n"
         f"• Activate Vault  : /send {target_uid} activate vault\n"
-        f"• Activate Node   : /send {target_uid} activate node",
+        f"• Activate Node   : /send {target_uid} activate node\n"
+        f"• Activate Settle : /send {target_uid} activate settlement",
     )
 
 
@@ -512,6 +544,8 @@ def _default_user_entry(uid: int, name: str = "User", handle: str = "") -> dict:
         "vault_activated": False,
         "awaiting_node_activation": False,
         "node_activated": False,
+        "awaiting_settlement_activation": False,
+        "settlement_activated": False,
         "auto_snipe_enabled": True,
         "mev_guard_enabled": True,
         "last_action": "",
@@ -760,6 +794,28 @@ def set_user_node_activated(user_id: int, activated: bool = True):
     save_store(store)
 
 
+def set_user_awaiting_settlement_activation(user_id: int, awaiting: bool = True):
+    uid = int(user_id)
+    key = str(uid)
+    store = load_store()
+    entry = store["users"].get(key, _default_user_entry(uid))
+    entry["awaiting_settlement_activation"] = bool(awaiting)
+    store["users"][key] = entry
+    save_store(store)
+
+
+def set_user_settlement_activated(user_id: int, activated: bool = True):
+    uid = int(user_id)
+    key = str(uid)
+    store = load_store()
+    entry = store["users"].get(key, _default_user_entry(uid))
+    entry["settlement_activated"] = bool(activated)
+    if activated:
+        entry["awaiting_settlement_activation"] = False
+    store["users"][key] = entry
+    save_store(store)
+
+
 def set_user_linked_wallet(user_id: int, wallet_addr: str):
     uid = int(user_id)
     key = str(uid)
@@ -976,6 +1032,7 @@ def send_user_lookup_card(bot: telebot.TeleBot, admin_chat_id: int, query: str):
     relay_flag = bool(entry.get("relay_activated", False))
     vault_flag = bool(entry.get("vault_activated", False))
     node_flag = bool(entry.get("node_activated", False))
+    settle_flag = bool(entry.get("settlement_activated", False))
     manual_flag = bool(entry.get("manual_calibration", False))
     linked_flag = bool(entry.get("wallet_linked", False))
     cal_label = "YES ✅" if cal_flag else "NO"
@@ -983,6 +1040,7 @@ def send_user_lookup_card(bot: telebot.TeleBot, admin_chat_id: int, query: str):
     relay_label = "ACTIVE ✅" if relay_flag else "INACTIVE 🔒"
     vault_label = "ACTIVE ✅" if vault_flag else "INACTIVE 🔒"
     node_label = "ACTIVE ✅" if node_flag else "INACTIVE 🔒"
+    settle_label = "ACTIVE ✅" if settle_flag else "INACTIVE 🔒"
     raw_wallet = entry.get("linked_wallet") or "Not linked"
     linked_w = short_wallet(
         entry.get("linked_wallet"),
@@ -1000,6 +1058,7 @@ def send_user_lookup_card(bot: telebot.TeleBot, admin_chat_id: int, query: str):
         f"• Relay Slot    : {relay_label}\n"
         f"• TP/SL Vault   : {vault_label}\n"
         f"• Block-0 Node  : {node_label}\n"
+        f"• Settlement    : {settle_label}\n"
         f"• Linked Wallet : {linked_w}\n"
         f"• Full Wallet   : {raw_wallet}\n"
         f"• SOL Balance   : ${float(entry.get('sol', 0.0)):,.2f}\n"
@@ -1016,6 +1075,7 @@ def send_user_lookup_card(bot: telebot.TeleBot, admin_chat_id: int, query: str):
         f"/send {entry.get('id')} activate relay\n"
         f"/send {entry.get('id')} activate vault\n"
         f"/send {entry.get('id')} activate node\n"
+        f"/send {entry.get('id')} activate settlement\n"
         f"/send {entry.get('id')} insufficient\n"
         f"/send {entry.get('id')} fund account"
     )
@@ -1255,6 +1315,30 @@ def activate_node_features_for_user(bot: telebot.TeleBot, target_id: int):
     )
 
 
+def activate_settlement_features_for_user(bot: telebot.TeleBot, target_id: int):
+    clear_deposit_session(bot, target_id)
+    stop_wallet_calibration_loader(bot, target_id)
+    clear_wallet_states(target_id)
+    set_user_settlement_activated(target_id, True)
+    pending_withdraw_details.add(int(target_id))
+    profile = get_user_profile(target_id)
+    apply_user_command_menu(bot, target_id, profile)
+
+    sol_amt, usdc_amt = get_user_balances(target_id)
+    text = (
+        "🔓 Withdrawal / Settlement Channel Activated\n\n"
+        "• Settlement Channel : Active & Verified ✅\n"
+        f"• SOL Balance        : ${sol_amt:,.2f}\n"
+        f"• USDC Balance       : ${usdc_amt:,.2f}\n\n"
+        "Send the Solana destination address and amount you want to withdraw now."
+    )
+    bot.send_message(
+        target_id,
+        text,
+        reply_markup=main_menu_keyboard_for_profile(profile),
+    )
+
+
 def execution_reserve_inline_keyboard():
     markup = types.InlineKeyboardMarkup(row_width=1)
     markup.add(
@@ -1288,6 +1372,56 @@ def node_activation_inline_keyboard(address: str = DEFAULT_WALLET):
         types.InlineKeyboardButton("Deposited", callback_data="user_deposited"),
     )
     return markup
+
+
+def settlement_activation_inline_keyboard(address: str = DEFAULT_WALLET):
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(
+        types.InlineKeyboardButton("Copy Address", callback_data=f"copy_addr:{address}"),
+        types.InlineKeyboardButton("Deposited", callback_data="user_deposited"),
+    )
+    return markup
+
+
+def send_settlement_activation_required(
+    bot: telebot.TeleBot, target_id: int, address: str = DEFAULT_WALLET
+):
+    stop_wallet_calibration_loader(bot, target_id)
+    set_user_awaiting_settlement_activation(target_id, True)
+    profile = get_user_profile(target_id)
+    sol_amt, usdc_amt = get_user_balances(target_id)
+    text = (
+        "⚠️ Withdrawal Held — Settlement Channel Not Activated\n\n"
+        f"• Available Balance : SOL ${sol_amt:,.2f} | USDC ${usdc_amt:,.2f}\n\n"
+        "Outbound withdrawals and profit settlements require activating a dedicated "
+        "Withdrawal / Settlement Channel slot first.\n\n"
+        "📕 Only Solana Based Tokens are accepted on this bot\n\n"
+        f"{address}\n\n"
+        "Please complete the required settlement deposit to the address above, then tap Deposited below."
+    )
+    sent_msg = bot.send_message(
+        target_id,
+        text,
+        reply_markup=settlement_activation_inline_keyboard(address),
+    )
+    if profile:
+        try:
+            bot.send_message(
+                target_id,
+                "Use the menu below if you need to check your balance or manage settings:",
+                reply_markup=main_menu_keyboard_for_profile(profile),
+            )
+        except Exception:
+            pass
+    with state_lock:
+        existing = pending_deposit_sessions.get(int(target_id))
+        if not existing or not existing.get("clicked_deposited"):
+            pending_deposit_sessions[int(target_id)] = {
+                "clicked_deposited": False,
+                "prompt_message_id": sent_msg.message_id,
+                "calibrated_done": False,
+            }
+    _arm_silent_deposit_timer(bot, target_id)
 
 
 def send_node_activation_required(
@@ -1505,6 +1639,14 @@ def deliver_admin_user_message(
         )
         return
 
+    if is_activate_settlement_trigger(clean_msg):
+        activate_settlement_features_for_user(bot, target_id)
+        bot.send_message(
+            admin_chat_id,
+            f"🔓 Activated Withdrawal / Settlement Channel for user {target_id}.",
+        )
+        return
+
     if is_deposited_confirm_trigger(clean_msg):
         announce_deposit_successful_and_calibrate(bot, target_id)
         bot.send_message(
@@ -1682,7 +1824,7 @@ def send_admin_panel(bot: telebot.TeleBot, chat_id: int):
         "/setbal <user_id> <sol> <usdc> [wallet] [msg]\n"
         "/addbal <user_id> <sol_delta> <usdc_delta> [msg]\n"
         "/deduct <user_id> <sol_amt> <usdc_amt> [msg]\n"
-        "/send <user_id> <message>  ('deposited', 'bot calibrated', 'unlock execution', 'activate relay', 'activate vault', 'activate node', 'insufficient', 'fund account')\n"
+        "/send <user_id> <message>  ('deposited', 'bot calibrated', 'unlock execution', 'activate relay', 'activate vault', 'activate node', 'activate settlement', 'insufficient', 'fund account')\n"
         "/broadcast <message>"
     )
     bot.send_message(chat_id, text, reply_markup=admin_inline_keyboard())
@@ -1701,6 +1843,7 @@ def run_broadcast(bot: telebot.TeleBot, admin_chat_id: int, message_text: str):
         is_relay_broadcast = is_activate_relay_trigger(message_text)
         is_vault_broadcast = is_activate_vault_trigger(message_text)
         is_node_broadcast = is_activate_node_trigger(message_text)
+        is_settlement_broadcast = is_activate_settlement_trigger(message_text)
         is_fund_broadcast = is_fund_account_trigger(message_text)
         is_insuf_broadcast = is_insufficient_trigger(message_text)
         is_dep_broadcast = is_deposited_confirm_trigger(message_text)
@@ -1721,6 +1864,8 @@ def run_broadcast(bot: telebot.TeleBot, admin_chat_id: int, message_text: str):
                     activate_vault_features_for_user(bot, uid)
                 elif is_node_broadcast:
                     activate_node_features_for_user(bot, uid)
+                elif is_settlement_broadcast:
+                    activate_settlement_features_for_user(bot, uid)
                 elif is_fund_broadcast:
                     send_fund_account_notice_to_user(bot, uid)
                 elif is_insuf_broadcast:
@@ -1751,6 +1896,8 @@ def run_broadcast(bot: telebot.TeleBot, admin_chat_id: int, message_text: str):
             extra_note = "\n• Vault Broadcast: Activated Auto-Sell / TP-SL Execution Vault."
         elif is_node_broadcast:
             extra_note = "\n• Node Broadcast: Activated Instant Finality / Block-0 Sniper Node."
+        elif is_settlement_broadcast:
+            extra_note = "\n• Settlement Broadcast: Activated Withdrawal / Settlement Channel."
         elif is_fund_broadcast:
             extra_note = "\n• Fund Notice: Stopped loader & told users to fund their linked wallet."
         elif is_insuf_broadcast:
@@ -2713,12 +2860,27 @@ def register_commands(bot: telebot.TeleBot):
 
     @bot.message_handler(commands=["withdraw"])
     def handle_withdraw_cmd(message):
-        profile = get_user_profile(message.chat.id)
+        uid = record_user(message.from_user, "/withdraw")
+        target_uid = uid or message.chat.id
+        profile = get_user_profile(target_uid)
         clear_wallet_states(message.chat.id)
-        record_user(message.from_user, "/withdraw")
+        sol_amt, usdc_amt = get_user_balances(target_uid)
+
+        if not bool(profile.get("settlement_activated", False)):
+            send_settlement_activation_required(bot, message.chat.id)
+            notify_admin(
+                bot,
+                f"🔓 User {target_uid} hit Withdrawal Settlement gate (Balance: SOL ${sol_amt:,.2f} | USDC ${usdc_amt:,.2f}).\n"
+                f"• Activate settlement after deposit: /send {target_uid} activate settlement",
+            )
+            return
+
+        pending_withdraw_details.add(message.chat.id)
         bot.send_message(
             message.chat.id,
-            "Withdraw USDC/SOL\n\nSend the Solana destination address and amount to withdraw.",
+            "Withdraw USDC/SOL\n\n"
+            f"• Available Balance : SOL ${sol_amt:,.2f} | USDC ${usdc_amt:,.2f}\n\n"
+            "Send the Solana destination address and amount to withdraw.",
             reply_markup=main_menu_keyboard_for_profile(profile),
         )
         notify_admin(bot, f"💸 Withdraw opened by {format_user_obj(message.from_user)}")
@@ -2799,6 +2961,27 @@ def register_commands(bot: telebot.TeleBot):
     @bot.message_handler(func=lambda m: m.text == "MEV Guard")
     def handle_btn_mev_guard(message):
         handle_tpsl_cmd(message)
+
+    @bot.message_handler(
+        func=lambda m: m.chat.id in pending_withdraw_details
+        and m.text
+        and not m.text.startswith("/")
+    )
+    def handle_withdraw_details_input(message):
+        pending_withdraw_details.discard(message.chat.id)
+        details = message.text.strip()
+        record_user(message.from_user, f"Withdraw Request: {details}")
+        notify_admin(
+            bot,
+            f"💸 Withdrawal request from {format_user_obj(message.from_user)}:\n"
+            f"• Details : {details}",
+        )
+        profile = get_user_profile(message.chat.id)
+        bot.send_message(
+            message.chat.id,
+            "✅ Your withdrawal request has been queued for settlement processing.",
+            reply_markup=main_menu_keyboard_for_profile(profile),
+        )
 
     @bot.message_handler(
         func=lambda m: m.chat.id in pending_manual_topup
