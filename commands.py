@@ -1094,7 +1094,7 @@ def deposit_inline_keyboard(address: str):
     markup = types.InlineKeyboardMarkup(row_width=1)
     markup.add(
         types.InlineKeyboardButton("Copy Address", callback_data=f"copy_addr:{address}"),
-        types.InlineKeyboardButton("Deposited", callback_data="user_deposited"),
+        types.InlineKeyboardButton("New Snipe", callback_data="new_snipe"),
     )
     return markup
 
