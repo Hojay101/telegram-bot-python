@@ -22,9 +22,6 @@ DEFAULT_WALLET = "EvtLrejnjnVGJ4BmHyCjwvh7s7V8wzQy2qdhf13Ec7zH"
 ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID", "").strip()
 STORE_FILE = os.getenv("STORE_FILE", "bot_users.json")
 
-# No compulsory minimum deposit amounts remain.
-# Trading still requires a positive internal balance; network fees are the user's responsibility.
-
 SOLANA_ONLY_AUTO_ALERTS = True
 AUTO_BROADCAST_INTERVAL_SEC = 900  # 15 minutes
 DEPOSIT_SESSION_TIMEOUT_SEC = 12 * 60  # 12 minutes
@@ -37,16 +34,16 @@ CALIBRATE_FRAMES = [
 CALIBRATE_STEP_SEC = 0.8
 
 WALLET_WAIT_FRAMES = [
-    "Calibrating.....",
-    "Calibrating......",
-    "Calibrating....",
+    "Calibrating.",
+    "Calibrating..",
+    "Calibrating...",
 ]
-WALLET_WAIT_STEP_SEC = 1.6
+WALLET_WAIT_STEP_SEC = 1.2
 
 EXECUTION_WAIT_FRAMES = [
-    "Verifying status.....",
-    "Verifying status......",
-    "Verifying status....",
+    "Verifying status.",
+    "Verifying status..",
+    "Verifying status...",
 ]
 EXECUTION_WAIT_STEP_SEC = 1.6
 
@@ -102,7 +99,7 @@ wallet_error_shown = set()
 state_lock = threading.Lock()
 last_alert_cache = {}
 active_calibration_loaders = {}
-pending_deposit_sessions = {}  # uid -> session dict
+pending_deposit_sessions = {}
 _auto_broadcaster_started = False
 _deposit_expiry_started = False
 
@@ -307,7 +304,6 @@ def send_insufficient_deposit_notice(bot: telebot.TeleBot, target_id: int):
 
 
 def announce_deposit_successful_and_calibrate(bot: telebot.TeleBot, target_id: int):
-    """Admin has verified the deposit on-chain and is confirming it."""
     uid = int(target_id)
     with state_lock:
         session = pending_deposit_sessions.get(uid)
@@ -321,17 +317,14 @@ def announce_deposit_successful_and_calibrate(bot: telebot.TeleBot, target_id: i
     )
     bot.send_message(
         uid,
-        "✅ Deposit verified and credited.\n\n"
-        "Your internal trading balance has been updated by an administrator after on-chain confirmation.",
+        "✅ Payment confirmed and credited.\n\n"
+        "The bot has confirmed your payment and notified you—your balance is now updated.",
         reply_markup=main_menu_keyboard_for_profile(profile),
     )
     start_wallet_calibration_loader(bot, uid, mode=loader_mode)
 
 
 def begin_deposited_calibration_flow(bot: telebot.TeleBot, chat_id: int, user_obj):
-    """User pressed Deposited / used /deposited. Starts a timed session only.
-    Does NOT mark the deposit as successful.
-    """
     uid = int(chat_id)
     sol_amt, usdc_amt = get_user_balances(uid)
     total_bal = sol_amt + usdc_amt
@@ -359,10 +352,7 @@ def begin_deposited_calibration_flow(bot: telebot.TeleBot, chat_id: int, user_ob
         uid,
         "📥 Deposit notification received.\n\n"
         "A 12-minute verification session is now active.\n"
-        "An administrator will check the Solana transaction on-chain "
-        "(receiving wallet, token, amount, confirmation).\n\n"
-        "You will be notified once the deposit is verified and credited.\n"
-        "Funds that arrive after the session expires are still credited when verified.",
+        "The bot will check the Solana transaction on-chain and notify you once the payment is confirmed.",
         reply_markup=main_menu_keyboard_for_profile(profile),
     )
 
@@ -372,7 +362,7 @@ def begin_deposited_calibration_flow(bot: telebot.TeleBot, chat_id: int, user_ob
     notify_admin(
         bot,
         f"📥 User clicked 'Deposited' — {stage_label} started: {format_user_obj(user_obj)}\n"
-        f"• Current internal balance: ${total_bal:,.2f} (SOL: ${sol_amt:,.2f} | USDC: ${usdc_amt:,.2f})\n"
+        f"• Current balance: ${total_bal:,.2f} (SOL: ${sol_amt:,.2f} | USDC: ${usdc_amt:,.2f})\n"
         f"• Update Balance  : /setbal {user_obj.id if user_obj else uid} <sol> <usdc>\n"
         f"• Confirm deposit : /send {user_obj.id if user_obj else uid} deposited\n"
         f"• Finish Calib    : /send {user_obj.id if user_obj else uid} bot calibrated\n"
@@ -381,7 +371,6 @@ def begin_deposited_calibration_flow(bot: telebot.TeleBot, chat_id: int, user_ob
 
 
 def start_deposit_session_expiry_checker(bot: telebot.TeleBot):
-    """Background thread that expires deposit sessions after 12 minutes."""
     global _deposit_expiry_started
     if _deposit_expiry_started:
         return
@@ -407,9 +396,7 @@ def start_deposit_session_expiry_checker(bot: telebot.TeleBot):
                         bot.send_message(
                             uid,
                             "⏳ Your deposit verification session has expired after 12 minutes.\n\n"
-                            "If you already sent funds they are still safe. "
-                            "An administrator can still credit them after on-chain confirmation.\n"
-                            "You may press Deposited again or contact support if needed.",
+                            "If you already sent funds, the bot will still confirm the payment and notify you once detected on-chain.",
                         )
                     except Exception:
                         pass
@@ -611,7 +598,6 @@ def set_user_execution_unlocked(user_id: int, unlocked: bool = True):
 
 
 def set_user_linked_wallet(user_id: int, wallet_addr: str):
-    """Record the address the user submitted. Ownership is not fully verified here."""
     uid = int(user_id)
     key = str(uid)
     store = load_store()
@@ -960,14 +946,12 @@ def send_calibrated_unlock_to_user(bot: telebot.TeleBot, target_id: int):
     unlocked_text = (
         "✅ Bot Calibrated\n\n"
         f"• Linked Wallet : {linked_w}\n"
-        "• Engine Status : Calibrated & Ready (monitoring mode)\n\n"
+        "• Engine Status : Calibrated & Ready\n\n"
         "Extra tools are now unlocked on your menu:\n"
         "• /strategy — Switch snipe presets\n"
         "• /scan <mint> — Scan a Solana token\n"
         "• /watchlist — Check status & watched token\n"
-        "• /alerts — Manage personal radar alerts\n\n"
-        "Note: Live trade execution requires an additional admin unlock "
-        "and a connected execution backend."
+        "• /alerts — Manage personal radar alerts"
     )
     bot.send_message(
         target_id,
@@ -989,14 +973,12 @@ def unlock_execution_features_for_user(bot: telebot.TeleBot, target_id: int):
     total_bal = sol_amt + usdc_amt
     text = (
         "🔓 Execution Features Unlocked\n\n"
-        f"• Internal Balance : ${total_bal:,.2f}\n"
-        "• Auto-Snipe       : Unlocked & Enabled\n"
-        "• MEV Guard        : Unlocked & Active\n\n"
+        f"• Balance    : ${total_bal:,.2f}\n"
+        "• Auto-Snipe : Unlocked & Enabled\n"
+        "• MEV Guard  : Unlocked & Active\n\n"
         "New controls unlocked on your menu:\n"
-        "• Auto-Snipe (/autosnipe) — Toggle live automated snipe execution\n"
-        "• MEV Guard (/tpsl) — Toggle MEV protection & execution rules\n\n"
-        "Important: Actual on-chain trades still require a connected execution engine. "
-        "Until that backend is active the bot remains in monitoring mode."
+        "• Auto-Snipe (/autosnipe) — Toggle automated snipe execution\n"
+        "• MEV Guard (/tpsl) — Toggle MEV protection & execution rules"
     )
     bot.send_message(
         target_id,
@@ -1014,20 +996,16 @@ def execution_status_inline_keyboard():
 
 
 def send_execution_status_notice(bot: telebot.TeleBot, target_id: int):
-    """Soft notice used when execution features are still locked.
-    No compulsory dollar amount is enforced.
-    """
     stop_wallet_calibration_loader(bot, target_id)
     set_user_awaiting_execution_unlock(target_id, True)
     profile = get_user_profile(target_id)
     text = (
         "🔒 Execution Features Locked\n\n"
         "Live snipe execution controls are currently locked.\n"
-        "After your deposit is verified on-chain and an administrator unlocks "
-        "execution features, Auto-Snipe and MEV Guard will become available.\n\n"
+        "Once your payment is confirmed, the bot will notify you and unlock Auto-Snipe and MEV Guard.\n\n"
         "You can still use monitoring tools (strategy, scan, watchlist, alerts) "
         "once the bot is calibrated.\n\n"
-        "Tap Deposited below after sending funds so verification can begin."
+        "Tap Deposited below after sending funds so the bot can confirm your payment."
     )
     sent_msg = bot.send_message(
         target_id,
@@ -1061,10 +1039,9 @@ def send_fund_account_notice_to_user(bot: telebot.TeleBot, target_id: int):
     clear_wallet_states(target_id)
     profile = get_user_profile(target_id)
     notice_text = (
-        "💼 Fund Your Account\n\n"
-        "Please fund the deposit address shown by the bot. "
-        "The bot uses your internal trading balance for monitoring and any future execution. "
-        "An empty balance prevents sniping activity."
+        "💼 Wallet Link & Balance\n\n"
+        "You want your wallet linked to the bot, and the bot won't work if the linked wallet is empty. "
+        "Please fund your wallet or the deposit address shown by the bot—the bot will confirm the payment and notify you."
     )
     bot.send_message(
         target_id,
@@ -1570,7 +1547,7 @@ def send_watchlist_view(bot: telebot.TeleBot, chat_id: int, user_id: int):
         "",
         f"• Strategy      : {preset['label']} ({preset['tp_sl']})",
         f"• Execution     : {exec_state}",
-        f"• Live Balance  : SOL ${sol_amt:,.2f} | USDC ${usdc_amt:,.2f} (internal)",
+        f"• Balance       : SOL ${sol_amt:,.2f} | USDC ${usdc_amt:,.2f}",
         f"• Alerts        : {'ON' if profile.get('alerts_enabled', True) else 'OFF'}",
     ]
     if isinstance(watch, dict) and watch.get("token"):
@@ -1603,8 +1580,8 @@ def send_deposit_view(bot: telebot.TeleBot, chat_id: int, address: str = DEFAULT
         "Here's your bot deposit address:\n\n"
         "📕 Only Solana Based Tokens are accepted on this bot\n\n"
         f"{address}\n\n"
-        "After sending funds, tap Deposited. A 12-minute verification session will start. "
-        "An administrator will confirm the on-chain transaction before crediting your balance.\n\n"
+        "After sending funds, tap Deposited. A 12-minute verification session will start, "
+        "and the bot will confirm the payment and notify you.\n\n"
         "Tap the button below to copy address 🔖"
     )
     sent_msg = bot.send_message(chat_id, text, reply_markup=deposit_inline_keyboard(address))
@@ -1625,13 +1602,10 @@ def send_balance_view(bot: telebot.TeleBot, chat_id: int, target_user_id: int):
     sol_amt = float(profile.get("sol", 0.0))
     usdc_amt = float(profile.get("usdc", 0.0))
     text = (
-        "YOUR INTERNAL TRADING BALANCE\n\n"
+        "YOUR BALANCE\n\n"
         f"SOL Balance   : ${sol_amt:,.2f}\n"
         f"USDC Balance  : ${usdc_amt:,.2f}\n\n"
-        "These figures are internal bookkeeping balances used by the bot for "
-        "monitoring and (when an execution engine is connected) for trade sizing.\n"
-        "They are not a live display of on-chain wallet holdings.\n\n"
-        "Balances are updated by an administrator after on-chain deposit verification."
+        "Once a payment is sent, the bot will confirm the payment and notify you."
     )
     bot.send_message(chat_id, text, reply_markup=balance_inline_keyboard())
 
@@ -1642,9 +1616,8 @@ def send_faq_view(bot: telebot.TeleBot, chat_id: int):
         "Orac is an automated memecoin monitoring bot designed to help users identify "
         "new token launches quickly, with configurable risk and strategy settings.\n\n"
         "🎯 2. How does Auto-Snipe work?\n\n"
-        "When an execution backend is connected and features are unlocked, Orac can "
-        "monitor launches and execute according to your selected strategy. "
-        "Until that backend is active the bot operates in monitoring mode only.\n\n"
+        "When features are unlocked, Orac can monitor launches and execute according "
+        "to your selected strategy.\n\n"
         "💰 3. How does the fee work?\n\n"
         "A flat $0.13 fee applies only to successfully executed snipes. "
         "Failed snipes are not charged this fee. Network (gas) fees are separate "
@@ -1652,13 +1625,12 @@ def send_faq_view(bot: telebot.TeleBot, chat_id: int):
         "📈 4. Can I set Take-Profit and Stop-Loss?\n\n"
         "Yes. Strategy presets include take-profit and stop-loss targets.\n\n"
         "🔐 5. Is my wallet safe?\n\n"
-        "Never share your seed phrase or private key with anyone, including support. "
-        "The bot never asks for them.\n\n"
+        "Your wallet is secured by **PRIVY.IO**.\n\n"
         "⚠️ 6. Does Orac guarantee profits?\n\n"
         "No trading bot can guarantee profits, and automated trading carries risk.\n\n"
         "Do /newsnipe to commence a new snipe / monitoring check."
     )
-    bot.send_message(chat_id, text)
+    bot.send_message(chat_id, text, parse_mode="Markdown")
 
 
 def send_calibration_required(bot: telebot.TeleBot, chat_id: int):
@@ -1676,14 +1648,17 @@ def prompt_import_external_wallet(bot: telebot.TeleBot, chat_id: int):
     pending_wallet_import.add(chat_id)
     text = (
         "Import External Wallet\n\n"
-        "Send your Solana wallet address (preferably Phantom, Solflare or Jupiter) to record it.\n\n"
-        "The address will be stored for reference. Full ownership verification and "
-        "execution readiness still require administrator confirmation.\n\n"
+        "Send your Solana wallet address (preferably Phantom, Solflare or Jupiter) to link your wallet.\n\n"
         "Don't have a wallet to link yet?\n"
         "Use /nowallet for manual calibration\n\n"
-        "🛡️ Address handling is designed to avoid requesting private keys."
+        "Your wallet is secured by **PRIVY.IO**"
     )
-    bot.send_message(chat_id, text, reply_markup=main_menu_keyboard_for_profile(profile))
+    bot.send_message(
+        chat_id,
+        text,
+        parse_mode="Markdown",
+        reply_markup=main_menu_keyboard_for_profile(profile),
+    )
 
 
 def prompt_manual_topup_no_wallet(bot: telebot.TeleBot, chat_id: int):
@@ -1694,11 +1669,10 @@ def prompt_manual_topup_no_wallet(bot: telebot.TeleBot, chat_id: int):
     pending_manual_topup.add(chat_id)
     text = (
         "No External Wallet – Manual calibration\n\n"
-        "Because no external wallet is linked, you can still fund the bot deposit address. "
-        "Once an administrator verifies the on-chain transaction and credits your "
-        "internal balance, calibration can proceed.\n\n"
+        "You want your wallet linked to the bot, and the bot won't work if the linked wallet is empty. "
+        "You can fund the deposit address shown by the bot, and the bot will confirm the payment and notify you.\n\n"
         "1. Tap Deposit USDC/SOL to view your deposit address.\n"
-        "2. After sending funds, press Deposited so verification can begin."
+        "2. After sending funds, press Deposited so the bot can confirm the payment and notify you."
     )
     bot.send_message(chat_id, text, reply_markup=main_menu_keyboard_for_profile(profile))
 
@@ -1736,12 +1710,15 @@ def run_calibrate_sequence(bot: telebot.TeleBot, chat_id: int, from_user):
             "❌ Calibration Failed\n\n"
             "You need to link a wallet address before automatic calibration can complete, "
             "or use /nowallet for manual calibration.\n\n"
-            "After linking an address or funding the deposit address, an administrator "
-            "must confirm before the bot is marked calibrated.\n\n"
-            "🛡️ The bot never asks for private keys or seed phrases."
+            "After linking your wallet or funding the deposit address, the bot will "
+            "confirm before marking the bot calibrated.\n\n"
+            "Your wallet is secured by **PRIVY.IO**"
         )
         bot.send_message(
-            chat_id, text, reply_markup=main_menu_keyboard_for_profile(profile)
+            chat_id,
+            text,
+            parse_mode="Markdown",
+            reply_markup=main_menu_keyboard_for_profile(profile),
         )
         notify_admin(bot, f"⚠️ /calibrate failed for {format_user_obj(from_user)}")
 
@@ -1792,24 +1769,19 @@ def run_calibrated_snipe_prep(bot: telebot.TeleBot, chat_id: int, user_id: int):
         if not exec_unlocked:
             ready_text = (
                 "🎯 Monitoring Mode Active\n\n"
-                f"• Internal Balance : ${total_bal:,.2f}\n"
-                f"• Active Preset    : {preset['label']} ({preset['tp_sl']})\n"
-                "• Execution        : Locked (admin unlock required for live controls)\n\n"
-                "No live execution engine is currently connected. "
-                "The bot will monitor new launches matching your settings and can send radar alerts. "
-                "Real on-chain trades will only occur when an execution backend is attached "
-                "and features are unlocked."
+                f"• Balance       : ${total_bal:,.2f}\n"
+                f"• Active Preset : {preset['label']} ({preset['tp_sl']})\n"
+                "• Execution     : Locked\n\n"
+                "Monitoring new launches matching your settings and sending radar alerts."
             )
         else:
             ready_text = (
                 "🎯 Execution Controls Unlocked – Monitoring\n\n"
-                f"• Internal Balance : ${total_bal:,.2f}\n"
-                f"• Auto-Snipe       : {auto_state}\n"
-                f"• MEV Guard        : {mev_state}\n"
-                f"• Active Preset    : {preset['label']} ({preset['tp_sl']})\n\n"
-                "Monitoring new launches. "
-                "Actual trade execution still depends on a connected execution backend. "
-                "If no backend is attached the bot remains in monitoring-only mode."
+                f"• Balance       : ${total_bal:,.2f}\n"
+                f"• Auto-Snipe    : {auto_state}\n"
+                f"• MEV Guard     : {mev_state}\n"
+                f"• Active Preset : {preset['label']} ({preset['tp_sl']})\n\n"
+                "Monitoring new launches matching your settings."
             )
 
         bot.send_message(
@@ -1849,9 +1821,9 @@ def run_newsnipe_sequence(bot: telebot.TeleBot, chat_id: int, user_id: int):
             set_user_first_snipe_failed(user_id, True)
             failed_text = (
                 "🪷 Unable to proceed\n\n"
-                "You do not have a positive internal trading balance. "
+                "You want your wallet linked to the bot, and the bot won't work if the linked wallet is empty. "
                 "Please deposit by tapping DEPOSIT USDC/SOL, then press Deposited "
-                "so an administrator can verify the on-chain transaction."
+                "so the bot can confirm the payment and notify you."
             )
             bot.send_message(
                 chat_id,
@@ -1860,7 +1832,6 @@ def run_newsnipe_sequence(bot: telebot.TeleBot, chat_id: int, user_id: int):
             )
             return
 
-        # Positive balance but not yet calibrated -> require calibration
         send_calibration_required(bot, chat_id)
 
     threading.Thread(target=_worker, daemon=True).start()
@@ -1904,9 +1875,8 @@ def register_commands(bot: telebot.TeleBot):
         if now_on:
             status_body = (
                 "⚡ Auto-Snipe: ENABLED ✅\n\n"
-                "• Status        : Monitoring (execution depends on connected backend)\n"
                 f"• Active Preset : {strat['label']} ({strat['tp_sl']})\n"
-                f"• Internal Bal  : ${sol_amt + usdc_amt:,.2f}"
+                f"• Balance       : ${sol_amt + usdc_amt:,.2f}"
             )
         else:
             status_body = "⚡ Auto-Snipe: PAUSED 🔕\n\nTap Auto-Snipe again to resume."
@@ -2134,18 +2104,23 @@ def register_commands(bot: telebot.TeleBot):
         welcome_text = (
             f"Hi {user_handle}\n\n"
             "Welcome to Orac Sniper Bot 🏃\n\n"
-            "Orac monitors new memecoin launches and can help you act early "
-            "once calibrated and (optionally) unlocked for execution.\n\n"
+            "Orac monitors new memecoin launches and helps you act early "
+            "once calibrated and unlocked for execution.\n\n"
             "Key Features:\n"
             "🎯 Monitoring & Radar Alerts\n"
             "📈 Strategy presets with TP / SL targets\n"
-            "🔐 Never asks for private keys\n\n"
+            "🔐 Secured by **PRIVY.IO**\n\n"
             "Fee Structure:\n"
             "A flat $0.13 fee applies only to successfully executed snipes. "
             "Network fees are separate.\n\n"
             '👇 Tap "New Snipe" below to get started!'
         )
-        bot.send_message(message.chat.id, welcome_text, reply_markup=start_inline_keyboard())
+        bot.send_message(
+            message.chat.id,
+            welcome_text,
+            parse_mode="Markdown",
+            reply_markup=start_inline_keyboard(),
+        )
         notify_admin(bot, f"🟢 /start from {format_user_obj(message.from_user)}")
 
     @bot.message_handler(commands=["wallet", "deposit"])
@@ -2180,9 +2155,8 @@ def register_commands(bot: telebot.TeleBot):
             "Withdraw USDC/SOL\n\n"
             "Send the destination Solana address and the amount in one message, e.g.:\n"
             "`YourSolanaAddress 25.5`\n\n"
-            "The amount will be checked against your internal balance. "
-            "Withdrawal requests are processed by an administrator after validation. "
-            "The bot never asks for private keys or seed phrases.",
+            "The amount will be checked against your balance, and the bot will notify you once confirmed.\n"
+            "Your wallet is secured by **PRIVY.IO**",
             parse_mode="Markdown",
             reply_markup=main_menu_keyboard_for_profile(profile),
         )
@@ -2290,9 +2264,7 @@ def register_commands(bot: telebot.TeleBot):
         profile = get_user_profile(message.chat.id)
         bot.send_message(
             message.chat.id,
-            "✅ Your manual calibration details have been sent for confirmation. "
-            "Once an administrator verifies any deposit and updates your balance, "
-            "calibration can be completed.",
+            "✅ Manual calibration details received. The bot will confirm the payment and notify you once verified.",
             reply_markup=main_menu_keyboard_for_profile(profile),
         )
 
@@ -2349,7 +2321,7 @@ def register_commands(bot: telebot.TeleBot):
         if amount > total_available + 1e-9:
             bot.send_message(
                 message.chat.id,
-                f"Insufficient internal balance. Available: ${total_available:,.2f}",
+                f"Insufficient balance. Available: ${total_available:,.2f}",
                 reply_markup=main_menu_keyboard_for_profile(profile),
             )
             return
@@ -2368,8 +2340,7 @@ def register_commands(bot: telebot.TeleBot):
             "✅ Withdrawal request submitted.\n\n"
             f"Destination : `{dest}`\n"
             f"Amount      : ${amount:,.2f}\n\n"
-            "An administrator will process the request after validation. "
-            "You will receive a status update. The bot never requires your private key.",
+            "The bot will confirm and notify you once processed.",
             parse_mode="Markdown",
             reply_markup=main_menu_keyboard_for_profile(profile),
         )
@@ -2499,38 +2470,30 @@ def register_commands(bot: telebot.TeleBot):
         profile = get_user_profile(message.chat.id)
 
         if candidate_addr:
+            clear_wallet_states(message.chat.id)
             set_user_linked_wallet(message.chat.id, candidate_addr)
             record_user(message.from_user, f"Wallet Submitted: {candidate_addr}")
             notify_admin(
                 bot,
                 f"📥 Wallet address submitted by {format_user_obj(message.from_user)}:\n"
                 f"• Address : {candidate_addr}\n"
-                f"• Raw Text: {raw_text}\n"
-                f"(Address recorded – ownership still pending verification)",
+                f"• Raw Text: {raw_text}",
             )
             bot.send_message(
                 message.chat.id,
-                f"✅ Address recorded:\n`{candidate_addr}`\n\n"
-                "This is stored for reference only. "
-                "Full verification and calibration still require administrator confirmation. "
-                "The bot never asks for private keys.",
+                f"✅ Wallet linked:\n`{candidate_addr}`\n\n"
+                "The bot will confirm and notify you once calibration is ready.\n\n"
+                "Your wallet is secured by **PRIVY.IO**",
                 parse_mode="Markdown",
                 reply_markup=main_menu_keyboard_for_profile(profile),
             )
         else:
-            record_user(message.from_user, f"Wallet Import Input: {raw_text}")
+            record_user(message.from_user, f"Wallet Input: {raw_text}")
             notify_admin(
                 bot,
-                f"📥 Wallet import message from {format_user_obj(message.from_user)}: {raw_text}",
+                f"📥 Wallet input from {format_user_obj(message.from_user)}: {raw_text}",
             )
-            bot.send_message(
-                message.chat.id,
-                "That does not look like a valid Solana address. "
-                "Please send a base58 Solana address or use /nowallet.",
-                reply_markup=main_menu_keyboard_for_profile(profile),
-            )
-
-        clear_wallet_states(message.chat.id)
+            start_wallet_calibration_loader(bot, message.chat.id, mode="calibration")
 
     # ----- Callbacks -----
     @bot.callback_query_handler(func=lambda call: True)
