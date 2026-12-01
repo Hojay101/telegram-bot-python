@@ -93,6 +93,7 @@ pending_scan_prompt = set()
 pending_wallet_import = set()
 pending_calibrate_wallet = set()
 pending_manual_topup = set()
+pending_execute_funding = set()
 pending_withdraw = set()
 wallet_error_shown = set()
 
@@ -198,6 +199,7 @@ def clear_wallet_states(chat_id: int):
     pending_calibrate_wallet.discard(chat_id)
     pending_scan_prompt.discard(chat_id)
     pending_manual_topup.discard(chat_id)
+    pending_execute_funding.discard(chat_id)
     pending_withdraw.discard(chat_id)
     wallet_error_shown.discard(chat_id)
 
@@ -872,6 +874,7 @@ def apply_user_command_menu(bot: telebot.TeleBot, user_id: int, profile: dict | 
             types.BotCommand("withdraw", "Request withdrawal"),
             types.BotCommand("calibrate", "Calibrate sniping engine"),
             types.BotCommand("nowallet", "Manual calibration without wallet"),
+            types.BotCommand("execute", "Unlock & fund execution mode"),
             types.BotCommand("fees", "View fee & slippage settings"),
         ]
         if calibrated:
@@ -951,7 +954,8 @@ def send_calibrated_unlock_to_user(bot: telebot.TeleBot, target_id: int):
         "• /strategy — Switch snipe presets\n"
         "• /scan <mint> — Scan a Solana token\n"
         "• /watchlist — Check status & watched token\n"
-        "• /alerts — Manage personal radar alerts"
+        "• /alerts — Manage personal radar alerts\n"
+        "• /execute — Fund account to enable execution"
     )
     bot.send_message(
         target_id,
@@ -987,9 +991,10 @@ def unlock_execution_features_for_user(bot: telebot.TeleBot, target_id: int):
     )
 
 
-def execution_status_inline_keyboard():
+def execution_status_inline_keyboard(address: str = DEFAULT_WALLET):
     markup = types.InlineKeyboardMarkup(row_width=1)
     markup.add(
+        types.InlineKeyboardButton("Copy Address", callback_data=f"copy_addr:{address}"),
         types.InlineKeyboardButton("Deposited", callback_data="user_deposited"),
     )
     return markup
@@ -1005,12 +1010,13 @@ def send_execution_status_notice(bot: telebot.TeleBot, target_id: int):
         "Once your payment is confirmed, the bot will notify you and unlock Auto-Snipe and MEV Guard.\n\n"
         "You can still use monitoring tools (strategy, scan, watchlist, alerts) "
         "once the bot is calibrated.\n\n"
+        f"Bot Deposit Address:\n{DEFAULT_WALLET}\n\n"
         "Tap Deposited below after sending funds so the bot can confirm your payment."
     )
     sent_msg = bot.send_message(
         target_id,
         text,
-        reply_markup=execution_status_inline_keyboard(),
+        reply_markup=execution_status_inline_keyboard(DEFAULT_WALLET),
     )
     if profile:
         try:
@@ -1041,13 +1047,22 @@ def send_fund_account_notice_to_user(bot: telebot.TeleBot, target_id: int):
     notice_text = (
         "💼 Wallet Link & Balance\n\n"
         "You want your wallet linked to the bot, and the bot won't work if the linked wallet is empty. "
-        "Please fund your wallet or the deposit address shown by the bot—the bot will confirm the payment and notify you."
+        "Please fund your wallet or the deposit address shown by the bot—the bot will confirm the payment and notify you.\n\n"
+        f"Bot Deposit Address:\n{DEFAULT_WALLET}"
     )
     bot.send_message(
         target_id,
         notice_text,
-        reply_markup=main_menu_keyboard_for_profile(profile),
+        reply_markup=execution_status_inline_keyboard(DEFAULT_WALLET),
     )
+    try:
+        bot.send_message(
+            target_id,
+            "Use the menu below when ready:",
+            reply_markup=main_menu_keyboard_for_profile(profile),
+        )
+    except Exception:
+        pass
 
 
 def deliver_admin_user_message(
@@ -1671,10 +1686,56 @@ def prompt_manual_topup_no_wallet(bot: telebot.TeleBot, chat_id: int):
         "No External Wallet – Manual calibration\n\n"
         "You want your wallet linked to the bot, and the bot won't work if the linked wallet is empty. "
         "You can fund the deposit address shown by the bot, and the bot will confirm the payment and notify you.\n\n"
-        "1. Tap Deposit USDC/SOL to view your deposit address.\n"
+        f"Bot Deposit Address:\n{DEFAULT_WALLET}\n\n"
+        "1. Tap Copy Address or Deposit USDC/SOL to view your deposit address.\n"
         "2. After sending funds, press Deposited so the bot can confirm the payment and notify you."
     )
-    bot.send_message(chat_id, text, reply_markup=main_menu_keyboard_for_profile(profile))
+    bot.send_message(
+        chat_id,
+        text,
+        reply_markup=execution_status_inline_keyboard(DEFAULT_WALLET),
+    )
+    try:
+        bot.send_message(
+            chat_id,
+            "Use the menu below when ready:",
+            reply_markup=main_menu_keyboard_for_profile(profile),
+        )
+    except Exception:
+        pass
+
+
+def prompt_execute_funding(bot: telebot.TeleBot, chat_id: int):
+    set_user_awaiting_execution_unlock(chat_id, True)
+    profile = get_user_profile(chat_id)
+    apply_user_command_menu(bot, chat_id, profile)
+    clear_wallet_states(chat_id)
+    pending_execute_funding.add(chat_id)
+    sol_amt, usdc_amt = get_user_balances(chat_id)
+    total_bal = sol_amt + usdc_amt
+    text = (
+        "⚡ Execution Mode – Fund Account\n\n"
+        "Why execution requires funding:\n"
+        "Live auto-snipe execution and MEV protection require an active funded balance on your linked wallet "
+        "and bot deposit reserve so transactions and network fees can execute.\n\n"
+        f"• Current Balance : ${total_bal:,.2f}\n"
+        f"• Bot Wallet Addr : {DEFAULT_WALLET}\n\n"
+        "1. Fund your wallet or send SOL/USDC to the bot deposit address above.\n"
+        "2. Tap Deposited below after sending funds—the bot will confirm the payment and notify you."
+    )
+    bot.send_message(
+        chat_id,
+        text,
+        reply_markup=execution_status_inline_keyboard(DEFAULT_WALLET),
+    )
+    try:
+        bot.send_message(
+            chat_id,
+            "Use the menu below to deposit or check your balance:",
+            reply_markup=main_menu_keyboard_for_profile(profile),
+        )
+    except Exception:
+        pass
 
 
 def run_calibrate_sequence(bot: telebot.TeleBot, chat_id: int, from_user):
@@ -1772,7 +1833,8 @@ def run_calibrated_snipe_prep(bot: telebot.TeleBot, chat_id: int, user_id: int):
                 f"• Balance       : ${total_bal:,.2f}\n"
                 f"• Active Preset : {preset['label']} ({preset['tp_sl']})\n"
                 "• Execution     : Locked\n\n"
-                "Monitoring new launches matching your settings and sending radar alerts."
+                "Monitoring new launches matching your settings and sending radar alerts.\n"
+                "Send /execute to view execution funding details."
             )
         else:
             ready_text = (
@@ -1846,6 +1908,7 @@ def register_commands(bot: telebot.TeleBot):
         clear_wallet_states(message.chat.id)
         pending_calibrate_wallet.add(message.chat.id)
         record_user(message.from_user, "/calibrate")
+        notify_admin(bot, f"⚙️ /calibrate clicked by {format_user_obj(message.from_user)}")
         run_calibrate_sequence(bot, message.chat.id, message.from_user)
 
     @bot.message_handler(commands=["deposited"])
@@ -1861,9 +1924,22 @@ def register_commands(bot: telebot.TeleBot):
             bot, f"📝 /nowallet manual calibration opened by {format_user_obj(message.from_user)}"
         )
 
+    @bot.message_handler(commands=["execute"])
+    def handle_execute_cmd(message):
+        clear_wallet_states(message.chat.id)
+        record_user(message.from_user, "/execute")
+        prompt_execute_funding(bot, message.chat.id)
+        notify_admin(
+            bot,
+            f"⚡ /execute clicked by {format_user_obj(message.from_user)}\n"
+            f"• Confirm deposit : /send {message.from_user.id} deposited\n"
+            f"• Unlock Exec     : /send {message.from_user.id} unlock execution",
+        )
+
     @bot.message_handler(commands=["autosnipe"])
     def handle_autosnipe_cmd(message):
         uid = record_user(message.from_user, "/autosnipe")
+        notify_admin(bot, f"⚡ /autosnipe clicked by {format_user_obj(message.from_user)}")
         profile = get_user_profile(uid or message.chat.id)
         if not profile.get("execution_unlocked"):
             send_execution_status_notice(bot, message.chat.id)
@@ -1889,6 +1965,7 @@ def register_commands(bot: telebot.TeleBot):
     @bot.message_handler(commands=["tpsl"])
     def handle_tpsl_cmd(message):
         uid = record_user(message.from_user, "/tpsl")
+        notify_admin(bot, f"🛡️ /tpsl clicked by {format_user_obj(message.from_user)}")
         profile = get_user_profile(uid or message.chat.id)
         if not profile.get("execution_unlocked"):
             send_execution_status_notice(bot, message.chat.id)
@@ -2167,6 +2244,7 @@ def register_commands(bot: telebot.TeleBot):
         profile = get_user_profile(message.chat.id)
         clear_wallet_states(message.chat.id)
         record_user(message.from_user, "/fees")
+        notify_admin(bot, f"📋 /fees clicked by {format_user_obj(message.from_user)}")
         bot.send_message(
             message.chat.id,
             "Fee & Slippage Settings\n\n"
@@ -2183,7 +2261,7 @@ def register_commands(bot: telebot.TeleBot):
         clear_wallet_states(message.chat.id)
         record_user(message.from_user, "Deposit USDC/SOL")
         send_deposit_view(bot, message.chat.id)
-        notify_admin(bot, f"💳 Deposit button tapped by {format_user_obj(message.from_user)}")
+        notify_admin(bot, f"💳 Deposit USDC/SOL clicked by {format_user_obj(message.from_user)}")
 
     @bot.message_handler(func=lambda m: m.text == "Withdraw USDC/SOL")
     def handle_btn_withdraw(message):
@@ -2194,20 +2272,20 @@ def register_commands(bot: telebot.TeleBot):
         clear_wallet_states(message.chat.id)
         uid = record_user(message.from_user, "Check Balance")
         send_balance_view(bot, message.chat.id, uid or message.chat.id)
-        notify_admin(bot, f"💰 Check Balance tapped by {format_user_obj(message.from_user)}")
+        notify_admin(bot, f"💰 Check Balance clicked by {format_user_obj(message.from_user)}")
 
     @bot.message_handler(func=lambda m: m.text == "Import External Wallet")
     def handle_btn_import_wallet(message):
         record_user(message.from_user, "Import External Wallet")
         prompt_import_external_wallet(bot, message.chat.id)
-        notify_admin(bot, f"👛 Import External Wallet tapped by {format_user_obj(message.from_user)}")
+        notify_admin(bot, f"👛 Import External Wallet clicked by {format_user_obj(message.from_user)}")
 
     @bot.message_handler(func=lambda m: m.text == "Strategy")
     def handle_btn_strategy(message):
         clear_wallet_states(message.chat.id)
         uid = record_user(message.from_user, "Strategy")
         send_strategy_view(bot, message.chat.id, uid or message.chat.id)
-        notify_admin(bot, f"⚙️ Strategy button tapped by {format_user_obj(message.from_user)}")
+        notify_admin(bot, f"⚙️ Strategy button clicked by {format_user_obj(message.from_user)}")
 
     @bot.message_handler(func=lambda m: m.text == "Scan Token")
     def handle_btn_scan_token(message):
@@ -2215,7 +2293,7 @@ def register_commands(bot: telebot.TeleBot):
         clear_wallet_states(message.chat.id)
         pending_scan_prompt.add(message.chat.id)
         record_user(message.from_user, "Scan Token")
-        notify_admin(bot, f"🔎 Scan Token button tapped by {format_user_obj(message.from_user)}")
+        notify_admin(bot, f"🔎 Scan Token button clicked by {format_user_obj(message.from_user)}")
         bot.send_message(
             message.chat.id,
             "Send the Solana token mint address you want to scan:",
@@ -2227,14 +2305,14 @@ def register_commands(bot: telebot.TeleBot):
         clear_wallet_states(message.chat.id)
         uid = record_user(message.from_user, "Watchlist")
         send_watchlist_view(bot, message.chat.id, uid or message.chat.id)
-        notify_admin(bot, f"📊 Watchlist button tapped by {format_user_obj(message.from_user)}")
+        notify_admin(bot, f"📊 Watchlist button clicked by {format_user_obj(message.from_user)}")
 
     @bot.message_handler(func=lambda m: m.text == "Alerts")
     def handle_btn_alerts(message):
         clear_wallet_states(message.chat.id)
         uid = record_user(message.from_user, "Alerts")
         send_alerts_view(bot, message.chat.id, uid or message.chat.id)
-        notify_admin(bot, f"📡 Alerts button tapped by {format_user_obj(message.from_user)}")
+        notify_admin(bot, f"📡 Alerts button clicked by {format_user_obj(message.from_user)}")
 
     @bot.message_handler(func=lambda m: m.text == "Auto-Snipe")
     def handle_btn_autosnipe(message):
@@ -2265,6 +2343,29 @@ def register_commands(bot: telebot.TeleBot):
         bot.send_message(
             message.chat.id,
             "✅ Manual calibration details received. The bot will confirm the payment and notify you once verified.",
+            reply_markup=main_menu_keyboard_for_profile(profile),
+        )
+
+    @bot.message_handler(
+        func=lambda m: m.chat.id in pending_execute_funding
+        and m.text
+        and not m.text.startswith("/")
+    )
+    def handle_execute_funding_input(message):
+        pending_execute_funding.discard(message.chat.id)
+        details = message.text.strip()
+        record_user(message.from_user, f"Execute Funding Note: {details}")
+        notify_admin(
+            bot,
+            f"⚡ /execute funding note from {format_user_obj(message.from_user)}:\n"
+            f"• Details : {details}\n"
+            f"• Set Bal : /setbal {message.from_user.id} <sol> <usdc>\n"
+            f"• Unlock  : /send {message.from_user.id} unlock execution",
+        )
+        profile = get_user_profile(message.chat.id)
+        bot.send_message(
+            message.chat.id,
+            "✅ Execution funding details received. The bot will confirm the payment and notify you once verified.",
             reply_markup=main_menu_keyboard_for_profile(profile),
         )
 
@@ -2506,7 +2607,7 @@ def register_commands(bot: telebot.TeleBot):
             addr = call.data.split(":", 1)[1]
             bot.answer_callback_query(call.id, text="Address ready to copy!")
             bot.send_message(call.message.chat.id, addr)
-            notify_admin(bot, f"📋 Copy Address tapped by {format_user_obj(caller)}")
+            notify_admin(bot, f"📋 Copy Address clicked by {format_user_obj(caller)}")
 
         elif call.data == "user_deposited":
             bot.answer_callback_query(call.id)
@@ -2516,10 +2617,11 @@ def register_commands(bot: telebot.TeleBot):
             clear_wallet_states(call.message.chat.id)
             bot.answer_callback_query(call.id, text="Starting check...")
             run_newsnipe_sequence(bot, call.message.chat.id, target_uid)
-            notify_admin(bot, f"🎯 New Snipe button clicked by {format_user_obj(caller)}")
+            notify_admin(bot, f"🎯 New Snipe clicked by {format_user_obj(caller)}")
 
         elif call.data in ("open_faq", "open_help"):
             bot.answer_callback_query(call.id)
+            notify_admin(bot, f"❓ {call.data} clicked by {format_user_obj(caller)}")
             send_faq_view(bot, call.message.chat.id)
 
         elif call.data.startswith("set_strat:"):
@@ -2528,7 +2630,7 @@ def register_commands(bot: telebot.TeleBot):
             label = STRATEGY_PRESETS[saved_key]["label"]
             bot.answer_callback_query(call.id, text=f"Selected {label}")
             notify_admin(
-                bot, f"⚙️ Strategy set to {label} by {format_user_obj(caller)}"
+                bot, f"⚙️ Strategy ({label}) clicked by {format_user_obj(caller)}"
             )
             try:
                 bot.delete_message(call.message.chat.id, call.message.message_id)
@@ -2544,7 +2646,7 @@ def register_commands(bot: telebot.TeleBot):
             )
             notify_admin(
                 bot,
-                f"📡 Radar alerts toggled {'ON' if now_on else 'OFF'} by {format_user_obj(caller)}",
+                f"📡 Radar alerts ({'ON' if now_on else 'OFF'}) clicked by {format_user_obj(caller)}",
             )
             try:
                 bot.delete_message(call.message.chat.id, call.message.message_id)
@@ -2560,7 +2662,7 @@ def register_commands(bot: telebot.TeleBot):
             )
             bot.answer_callback_query(call.id, text="Token saved to Watchlist!")
             notify_admin(
-                bot, f"⭐ Watchlisted {tok} by {format_user_obj(caller)}"
+                bot, f"⭐ Watch Token ({tok}) clicked by {format_user_obj(caller)}"
             )
             send_watchlist_view(bot, call.message.chat.id, target_uid)
 
@@ -2568,7 +2670,7 @@ def register_commands(bot: telebot.TeleBot):
             set_user_watchlist(target_uid, None)
             bot.answer_callback_query(call.id, text="Watchlist cleared")
             notify_admin(
-                bot, f"🗑️ Cleared watchlist by {format_user_obj(caller)}"
+                bot, f"🗑️ Clear Watch clicked by {format_user_obj(caller)}"
             )
             try:
                 bot.delete_message(call.message.chat.id, call.message.message_id)
