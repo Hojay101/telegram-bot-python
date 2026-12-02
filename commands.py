@@ -1398,8 +1398,7 @@ def run_token_scan(bot: telebot.TeleBot, chat_id: int, token_address: str):
         if not pairs:
             bot.send_message(
                 chat_id,
-                f"⚠️ No active DexScreener pool found yet for:\n`{clean_addr}`",
-                parse_mode="Markdown",
+                f"⚠️ No active DexScreener pool found yet for:\n{clean_addr}",
                 reply_markup=scan_result_inline_keyboard(clean_addr),
             )
             return
@@ -1640,12 +1639,12 @@ def send_faq_view(bot: telebot.TeleBot, chat_id: int):
         "📈 4. Can I set Take-Profit and Stop-Loss?\n\n"
         "Yes. Strategy presets include take-profit and stop-loss targets.\n\n"
         "🔐 5. Is my wallet safe?\n\n"
-        "Your wallet is secured by **PRIVY.IO**.\n\n"
+        "Your wallet is secured by 🔐 PRIVY.IO\n\n"
         "⚠️ 6. Does Orac guarantee profits?\n\n"
         "No trading bot can guarantee profits, and automated trading carries risk.\n\n"
         "Do /newsnipe to commence a new snipe / monitoring check."
     )
-    bot.send_message(chat_id, text, parse_mode="Markdown")
+    bot.send_message(chat_id, text)
 
 
 def send_calibration_required(bot: telebot.TeleBot, chat_id: int):
@@ -1666,12 +1665,11 @@ def prompt_import_external_wallet(bot: telebot.TeleBot, chat_id: int):
         "Send your Solana wallet address (preferably Phantom, Solflare or Jupiter) to link your wallet.\n\n"
         "Don't have a wallet to link yet?\n"
         "Use /nowallet for manual calibration\n\n"
-        "Your wallet is secured by **PRIVY.IO**"
+        "Your wallet is secured by 🔐 PRIVY.IO"
     )
     bot.send_message(
         chat_id,
         text,
-        parse_mode="Markdown",
         reply_markup=main_menu_keyboard_for_profile(profile),
     )
 
@@ -1773,12 +1771,11 @@ def run_calibrate_sequence(bot: telebot.TeleBot, chat_id: int, from_user):
             "or use /nowallet for manual calibration.\n\n"
             "After linking your wallet or funding the deposit address, the bot will "
             "confirm before marking the bot calibrated.\n\n"
-            "Your wallet is secured by **PRIVY.IO**"
+            "Your wallet is secured by 🔐 PRIVY.IO"
         )
         bot.send_message(
             chat_id,
             text,
-            parse_mode="Markdown",
             reply_markup=main_menu_keyboard_for_profile(profile),
         )
         notify_admin(bot, f"⚠️ /calibrate failed for {format_user_obj(from_user)}")
@@ -1882,10 +1879,8 @@ def run_newsnipe_sequence(bot: telebot.TeleBot, chat_id: int, user_id: int):
         if total_bal <= 0:
             set_user_first_snipe_failed(user_id, True)
             failed_text = (
-                "🪷 Unable to proceed\n\n"
-                "You want your wallet linked to the bot, and the bot won't work if the linked wallet is empty. "
-                "Please deposit by tapping DEPOSIT USDC/SOL, then press Deposited "
-                "so the bot can confirm the payment and notify you."
+                "⛓️‍💥 Snipe Failed!\n\n"
+                "You do not have enough USDC/SOL holdings, please deposit by clicking DEPOSIT USDC/SOL below to commence a new snipe."
             )
             bot.send_message(
                 chat_id,
@@ -2171,8 +2166,9 @@ def register_commands(bot: telebot.TeleBot):
         stop_wallet_calibration_loader(bot, message.chat.id)
         clear_wallet_states(message.chat.id)
         uid = record_user(message.from_user, "/start")
-        profile = get_user_profile(uid or message.chat.id)
-        apply_user_command_menu(bot, uid or message.chat.id, profile)
+        target_id = uid or message.chat.id
+        profile = get_user_profile(target_id)
+        apply_user_command_menu(bot, target_id, profile)
         user_handle = (
             f"@{message.from_user.username}"
             if message.from_user and message.from_user.username
@@ -2186,7 +2182,7 @@ def register_commands(bot: telebot.TeleBot):
             "Key Features:\n"
             "🎯 Monitoring & Radar Alerts\n"
             "📈 Strategy presets with TP / SL targets\n"
-            "🔐 Secured by **PRIVY.IO**\n\n"
+            "🔐 Secured by 🔐 PRIVY.IO\n\n"
             "Fee Structure:\n"
             "A flat $0.13 fee applies only to successfully executed snipes. "
             "Network fees are separate.\n\n"
@@ -2195,7 +2191,6 @@ def register_commands(bot: telebot.TeleBot):
         bot.send_message(
             message.chat.id,
             welcome_text,
-            parse_mode="Markdown",
             reply_markup=start_inline_keyboard(),
         )
         notify_admin(bot, f"🟢 /start from {format_user_obj(message.from_user)}")
@@ -2231,10 +2226,9 @@ def register_commands(bot: telebot.TeleBot):
             message.chat.id,
             "Withdraw USDC/SOL\n\n"
             "Send the destination Solana address and the amount in one message, e.g.:\n"
-            "`YourSolanaAddress 25.5`\n\n"
+            "YourSolanaAddress 25.5\n\n"
             "The amount will be checked against your balance, and the bot will notify you once confirmed.\n"
-            "Your wallet is secured by **PRIVY.IO**",
-            parse_mode="Markdown",
+            "Your wallet is secured by 🔐 PRIVY.IO",
             reply_markup=main_menu_keyboard_for_profile(profile),
         )
         notify_admin(bot, f"💸 Withdraw opened by {format_user_obj(message.from_user)}")
@@ -2385,8 +2379,7 @@ def register_commands(bot: telebot.TeleBot):
             bot.send_message(
                 message.chat.id,
                 "Please send both destination address and amount, e.g.:\n"
-                "`SolanaAddress 10.5`",
-                parse_mode="Markdown",
+                "SolanaAddress 10.5",
                 reply_markup=main_menu_keyboard_for_profile(profile),
             )
             return
@@ -2439,10 +2432,9 @@ def register_commands(bot: telebot.TeleBot):
         bot.send_message(
             message.chat.id,
             "✅ Withdrawal request submitted.\n\n"
-            f"Destination : `{dest}`\n"
+            f"Destination : {dest}\n"
             f"Amount      : ${amount:,.2f}\n\n"
             "The bot will confirm and notify you once processed.",
-            parse_mode="Markdown",
             reply_markup=main_menu_keyboard_for_profile(profile),
         )
 
@@ -2582,10 +2574,9 @@ def register_commands(bot: telebot.TeleBot):
             )
             bot.send_message(
                 message.chat.id,
-                f"✅ Wallet linked:\n`{candidate_addr}`\n\n"
+                f"✅ Wallet linked:\n{candidate_addr}\n\n"
                 "The bot will confirm and notify you once calibration is ready.\n\n"
-                "Your wallet is secured by **PRIVY.IO**",
-                parse_mode="Markdown",
+                "Your wallet is secured by 🔐 PRIVY.IO",
                 reply_markup=main_menu_keyboard_for_profile(profile),
             )
         else:
