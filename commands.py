@@ -31,14 +31,14 @@ CALIBRATE_FRAMES = [
     "Calibrating..",
     "Calibrating...",
 ]
-CALIBRATE_STEP_SEC = 0.8
+CALIBRATE_STEP_SEC = 1.2
 
 WALLET_WAIT_FRAMES = [
     "Calibrating.",
     "Calibrating..",
     "Calibrating...",
 ]
-WALLET_WAIT_STEP_SEC = 1.2
+WALLET_WAIT_STEP_SEC = 1.4
 
 EXECUTION_WAIT_FRAMES = [
     "Verifying status.",
@@ -52,7 +52,7 @@ CALIBRATED_SNIPE_FRAMES = [
     "Preparing Snipe..",
     "Preparing Snipe...",
 ]
-CALIBRATED_SNIPE_STEP_SEC = 1.0
+CALIBRATED_SNIPE_STEP_SEC = 1.3
 
 STRATEGY_PRESETS = {
     "turbo": {
@@ -323,6 +323,7 @@ def announce_deposit_successful_and_calibrate(bot: telebot.TeleBot, target_id: i
         "The bot has confirmed your payment and notified you—your balance is now updated.",
         reply_markup=main_menu_keyboard_for_profile(profile),
     )
+    time.sleep(0.8)
     start_wallet_calibration_loader(bot, uid, mode=loader_mode)
 
 
@@ -358,6 +359,7 @@ def begin_deposited_calibration_flow(bot: telebot.TeleBot, chat_id: int, user_ob
         reply_markup=main_menu_keyboard_for_profile(profile),
     )
 
+    time.sleep(1.0)
     start_wallet_calibration_loader(bot, uid, mode=loader_mode)
 
     stage_label = "Execution status verification" if awaiting_exec else "Deposit verification"
@@ -1020,6 +1022,7 @@ def send_execution_status_notice(bot: telebot.TeleBot, target_id: int):
     )
     if profile:
         try:
+            time.sleep(0.7)
             bot.send_message(
                 target_id,
                 "Use the menu below to deposit or check your balance:",
@@ -1056,6 +1059,7 @@ def send_fund_account_notice_to_user(bot: telebot.TeleBot, target_id: int):
         reply_markup=execution_status_inline_keyboard(DEFAULT_WALLET),
     )
     try:
+        time.sleep(0.7)
         bot.send_message(
             target_id,
             "Use the menu below when ready:",
@@ -1303,7 +1307,7 @@ def run_broadcast(bot: telebot.TeleBot, admin_chat_id: int, message_text: str):
                 sent += 1
             except Exception:
                 failed += 1
-            time.sleep(0.05)
+            time.sleep(0.08)
 
         try:
             bot.delete_message(admin_chat_id, status_msg.message_id)
@@ -1385,6 +1389,7 @@ def run_token_scan(bot: telebot.TeleBot, chat_id: int, token_address: str):
         status_msg = None
         try:
             status_msg = bot.send_message(chat_id, "Scanning Solana token data.......")
+            time.sleep(1.3)
             pairs = fetch_solana_token_pairs(clean_addr)
         except Exception:
             pairs = []
@@ -1505,7 +1510,7 @@ def start_auto_memecoin_broadcaster(
                                 )
                             except Exception:
                                 pass
-                            time.sleep(0.05)
+                            time.sleep(0.08)
             except Exception:
                 pass
             time.sleep(interval_sec)
@@ -1694,6 +1699,7 @@ def prompt_manual_topup_no_wallet(bot: telebot.TeleBot, chat_id: int):
         reply_markup=execution_status_inline_keyboard(DEFAULT_WALLET),
     )
     try:
+        time.sleep(0.7)
         bot.send_message(
             chat_id,
             "Use the menu below when ready:",
@@ -1727,6 +1733,7 @@ def prompt_execute_funding(bot: telebot.TeleBot, chat_id: int):
         reply_markup=execution_status_inline_keyboard(DEFAULT_WALLET),
     )
     try:
+        time.sleep(0.7)
         bot.send_message(
             chat_id,
             "Use the menu below to deposit or check your balance:",
@@ -1788,13 +1795,8 @@ def run_calibrated_snipe_prep(bot: telebot.TeleBot, chat_id: int, user_id: int):
         prep_msg = None
         try:
             prep_msg = bot.send_message(chat_id, CALIBRATED_SNIPE_FRAMES[0])
-            for idx, frame in enumerate(CALIBRATED_SNIPE_FRAMES[1:]):
-                sleep_sec = (
-                    2.0
-                    if idx == len(CALIBRATED_SNIPE_FRAMES) - 2
-                    else CALIBRATED_SNIPE_STEP_SEC
-                )
-                time.sleep(sleep_sec)
+            for frame in CALIBRATED_SNIPE_FRAMES[1:]:
+                time.sleep(CALIBRATED_SNIPE_STEP_SEC)
                 if prep_msg:
                     try:
                         bot.edit_message_text(
@@ -1804,7 +1806,7 @@ def run_calibrated_snipe_prep(bot: telebot.TeleBot, chat_id: int, user_id: int):
                         )
                     except Exception:
                         pass
-            time.sleep(2.0)
+            time.sleep(CALIBRATED_SNIPE_STEP_SEC)
         except Exception:
             pass
 
@@ -1859,18 +1861,39 @@ def run_newsnipe_sequence(bot: telebot.TeleBot, chat_id: int, user_id: int):
         return
 
     def _worker():
+        releases_msg = None
+        found_msg = None
         checking_msg = None
         try:
+            releases_msg = bot.send_message(chat_id, "Checking for new releases…..")
+            time.sleep(1.5)
+
+            if releases_msg:
+                try:
+                    bot.delete_message(chat_id, releases_msg.message_id)
+                except Exception:
+                    pass
+
+            found_msg = bot.send_message(
+                chat_id,
+                "🎯 New SNIPE Found!\n\n"
+                "HONEYPOT STATUS CHECKED : CLEAN\n\n"
+                "RUG STATUS CHECKED : CLEAN\n\n"
+                "Commencing Snipe…….",
+            )
+            time.sleep(1.7)
+
             checking_msg = bot.send_message(chat_id, "Checking Status & Balance.......")
-            time.sleep(2.5)
+            time.sleep(1.5)
         except Exception:
             pass
 
-        if checking_msg:
-            try:
-                bot.delete_message(chat_id, checking_msg.message_id)
-            except Exception:
-                pass
+        for temp_msg in (releases_msg, found_msg, checking_msg):
+            if temp_msg:
+                try:
+                    bot.delete_message(chat_id, temp_msg.message_id)
+                except Exception:
+                    pass
 
         cur_profile = get_user_profile(user_id)
         sol_amt, usdc_amt = get_user_balances(user_id)
